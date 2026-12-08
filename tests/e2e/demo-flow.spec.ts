@@ -46,6 +46,41 @@ async function waitForReveal(page: Page) {
   await expect(page.locator('.group-card.is-revealed')).toHaveCount(5);
 }
 
+async function expectPanelLayout(page: Page, label: string) {
+  await expect(page.getByRole('heading', { name: '今晚怎麼玩' })).toBeVisible();
+  await expect(page.locator('.rules-card li')).toHaveCount(3);
+  await expect(page.locator('.host-controls')).toHaveCount(1);
+  await expect(page.locator('.groups-panel')).toHaveCount(1);
+  const panels = await page.evaluate(() => {
+    const rect = (selector: string) => {
+      const box = document.querySelector(selector)!.getBoundingClientRect();
+      return { top: box.top, bottom: box.bottom, left: box.left, right: box.right };
+    };
+    return { width: innerWidth, table: rect('.table-panel'), controls: rect('.host-controls'), groups: rect('.groups-panel'), rules: rect('.rules-card') };
+  });
+  if (panels.width <= 820) {
+    expect(panels.controls.top - panels.table.bottom, `${label} controls immediately after table`).toBeGreaterThanOrEqual(10);
+    expect(panels.groups.top - panels.controls.bottom, `${label} controls before results`).toBeGreaterThanOrEqual(10);
+    expect(panels.rules.top - panels.groups.bottom, `${label} instructions after results`).toBeGreaterThanOrEqual(10);
+  } else {
+    expect(panels.controls.left - panels.table.right, `${label} desktop control sidebar`).toBeGreaterThanOrEqual(10);
+    expect(panels.groups.top - panels.table.bottom, `${label} desktop results below table`).toBeGreaterThanOrEqual(10);
+    expect(panels.rules.top - panels.controls.bottom, `${label} desktop instructions below controls`).toBeGreaterThanOrEqual(10);
+  }
+}
+
+test('mobile host controls come before results and instructions stay available during the draw', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openDemo(page);
+  await loginHost(page);
+  await expectPanelLayout(page, 'mobile ready');
+  await page.getByRole('button', { name: '啟動分菜' }).click();
+  await expect(page.locator('.lazy-susan--active')).toHaveCount(1);
+  await expect(page.getByRole('button', { name: '分菜進行中…' })).toBeDisabled();
+  await expect(page.locator('.rules-card__tip')).toContainText('分菜時間約 14 秒');
+  await expectPanelLayout(page, 'mobile drawing');
+});
+
 test('participant auth is friendly, modal focus is trapped, and session survives refresh', async ({ page }) => {
   await openDemo(page);
 
@@ -188,6 +223,7 @@ test('responsive game layouts fit desktop, tablet, and mobile viewports', async 
     expect(metrics.bodyScrollWidth, `${viewport.name} body overflow`).toBeLessThanOrEqual(metrics.innerWidth);
     await expect(page.locator('.game-banner h1')).toBeVisible();
     await expect(page.locator('.host-controls')).toBeVisible();
+    await expectPanelLayout(page, viewport.name);
     const copyLayout = await page.evaluate(() => {
       const pills = Array.from(document.querySelectorAll<HTMLElement>('.connection-pill, .round-pill, .draw-state'));
       const clippedText: string[] = [];

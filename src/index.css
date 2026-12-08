@@ -336,11 +336,11 @@ a { color: inherit; }
 
 .game-banner__count small { color: var(--muted); font-family: inherit; font-size: 12px; }
 
-.game-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(270px, 318px); align-items: start; gap: 21px; }
+.game-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(270px, 318px); grid-template-areas: 'table sidebar' 'groups sidebar'; align-items: start; gap: 21px; }
 
-.game-primary { min-width: 0; }
+.game-primary { grid-area: table; min-width: 0; }
 
-.game-sidebar { display: grid; gap: 15px; min-width: 0; }
+.game-sidebar { display: grid; grid-area: sidebar; gap: 15px; min-width: 0; }
 
 .toast { display: flex; align-items: center; gap: 8px; border-radius: 11px; padding: 11px 14px; font-size: 12px; font-weight: 700; }
 
@@ -476,7 +476,7 @@ a { color: inherit; }
 
 /* Group cards */
 
-.groups-panel { container-type: inline-size; margin-top: 20px; border: 1px solid rgba(133, 79, 50, .13); border-radius: 23px; padding: 21px 20px 17px; background: rgba(255, 251, 244, .76); box-shadow: 0 15px 42px rgba(125, 75, 43, .06); }
+.groups-panel { grid-area: groups; min-width: 0; container-type: inline-size; border: 1px solid rgba(133, 79, 50, .13); border-radius: 23px; padding: 21px 20px 17px; background: rgba(255, 251, 244, .76); box-shadow: 0 15px 42px rgba(125, 75, 43, .06); }
 
 .groups-panel__heading { display: flex; align-items: flex-end; justify-content: space-between; gap: 18px; margin-bottom: 17px; }
 
@@ -698,9 +698,10 @@ a { color: inherit; }
   .game-header__status { order: 3; width: 100%; justify-content: center; }
   .game-header__account { min-width: auto; margin-left: auto; }
   .game-main { width: min(100% - 28px, 680px); padding-top: 27px; }
-  .game-layout { grid-template-columns: 1fr; }
-  .game-sidebar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .rules-card { display: none; }
+  .game-layout { grid-template-columns: minmax(0, 1fr); grid-template-areas: 'table' 'controls' 'groups' 'rules'; }
+  .game-sidebar { display: contents; }
+  .host-controls, .participant-status { grid-area: controls; }
+  .rules-card { grid-area: rules; }
 }
 
 @media (min-width: 821px) and (max-height: 900px) {
@@ -765,7 +766,7 @@ a { color: inherit; }
   .seat-dish { display: none; }
   .table-panel__legend { gap: 8px; padding-right: 5px; padding-left: 5px; font-size: 9px; }
   .table-panel__hint { display: none !important; }
-  .groups-panel { margin-top: 12px; border-radius: 19px; padding: 15px 9px 13px; }
+  .groups-panel { border-radius: 19px; padding: 15px 9px 13px; }
   .groups-panel__heading { display: block; margin: 0 5px 13px; }
   .groups-panel__heading h2 { font-size: 17px; }
   .groups-panel__order { margin-top: 7px; font-size: 9px; }
@@ -781,7 +782,7 @@ a { color: inherit; }
   .group-card__title-row p { font-size: 12px; }
   .group-member { font-size: 14px; }
   .groups-panel__prompt { margin-top: 12px; font-size: 14px; }
-  .game-sidebar { grid-template-columns: 1fr; gap: 11px; }
+  .game-layout { gap: 12px; }
   .host-controls, .participant-status { padding: 15px; }
   .checkin-meter { margin: 16px 0 13px; }
 }

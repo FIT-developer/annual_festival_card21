@@ -289,7 +289,6 @@ function GameShell({ client, event, session, actionBusy, appError, onDraw, onFil
         <div className="game-layout">
           <div className="game-primary">
             <TableScene event={event} now={now} phase={phase} highlightParticipantId={session.participantId} />
-            <GroupCards elapsedMs={event.draw ? Math.max(0, now - event.draw.startedAt) : 0} event={event} phase={phase} progress={progress} />
           </div>
           <aside className="game-sidebar">
             {session.role === 'host' ? (
@@ -303,6 +302,7 @@ function GameShell({ client, event, session, actionBusy, appError, onDraw, onFil
               {drawing ? <p className="rules-card__tip">分菜時間約 {Math.round(DRAW_DURATION_MS / 1000)} 秒，別眨眼！</p> : null}
             </div>
           </aside>
+          <GroupCards elapsedMs={event.draw ? Math.max(0, now - event.draw.startedAt) : 0} event={event} phase={phase} progress={progress} />
         </div>
       </main>
     </div>
