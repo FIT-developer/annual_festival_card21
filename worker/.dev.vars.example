@@ -1,0 +1,9 @@
+# Copy to worker/.dev.vars for local Wrangler development.
+# Generate a long random value for CREDENTIAL_PEPPER; do not commit the real file.
+FIREBASE_PROJECT_ID=your-firebase-project-id
+FIREBASE_DATABASE_URL=https://your-firebase-project-id-default-rtdb.firebaseio.com
+FIREBASE_WEB_API_KEY=replace-with-firebase-web-api-key
+FIREBASE_CLIENT_EMAIL=firebase-adminsdk-xxxxx@your-firebase-project-id.iam.gserviceaccount.com
+FIREBASE_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\nreplace-with-service-account-private-key\n-----END PRIVATE KEY-----\n"
+CREDENTIAL_PEPPER=replace-with-a-long-random-secret
+ALLOWED_ORIGINS=http://127.0.0.1:5173,http://localhost:5173

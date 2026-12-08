@@ -1,0 +1,45 @@
+{
+  "name": "annual-festival-card21",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24.12.0" },
+  "overrides": { "@grpc/grpc-js": "^1.13.6" },
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --host 127.0.0.1",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "worker:dev": "wrangler dev --config worker/wrangler.jsonc",
+    "worker:deploy": "wrangler deploy --config worker/wrangler.jsonc",
+    "setup:check": "node scripts/check-setup.mjs",
+    "setup:prepare": "node scripts/setup-prepare.mjs",
+    "setup:firebase": "tsx scripts/setup-firebase.ts",
+    "free:check": "node scripts/validate-free.mjs --strict",
+    "worker:deploy:free": "node scripts/deploy-worker.mjs",
+    "test:e2e": "playwright test",
+    "credentials:update": "tsx scripts/update-credential.ts"
+  },
+  "dependencies": {
+    "firebase": "^13.4.0",
+    "lucide-react": "^0.468.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261203.1",
+    "@playwright/test": "^1.50.0",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "firebase-admin": "^14.5.1",
+    "jose": "^6.0.0",
+    "tsx": "^4.20.0",
+    "typescript": "^5.9.0",
+    "vite": "^8.4.1",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.0.0"
+  }
+}

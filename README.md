@@ -1,0 +1,128 @@
+# 工程部尾牙｜決戰 21 點 × 黑馬逆襲
+
+這是一個給 9 位參加者與 1 位主持人的年末尾牙分組場。正式模式使用 Firebase Authentication + Realtime Database、Cloudflare Workers Free API，以及 GitHub Pages 前端；示範模式只存在於目前瀏覽器的 localStorage，不會連到正式資料。
+
+本專案刻意不使用 Firebase Cloud Functions、Cloud Run、Firestore、Cloud Storage 或其他付費服務。Firebase 必須維持 Spark；Cloudflare Worker 必須維持 Free。`scripts/validate-free.mjs` 只檢查 repository 內的設定，Firebase/Cloudflare 帳戶方案仍要在控制台確認。
+
+## 需求
+
+- Node.js 24.12 以上與 npm
+- Firebase CLI（只用於登入/查看專案；初始化腳本使用本機 Firebase Admin SDK）
+- Wrangler 4 與 Cloudflare 帳戶
+- GitHub repository 的 Pages 權限
+
+## 一次設定 Firebase Spark
+
+1. 在 Firebase Console 建立或選取專案，選擇 Spark，不要綁定 Cloud Billing。Analytics 可略過。
+2. 建立 Web app，將 Web config 存成一個本機 JSON 檔，只保留 `apiKey`、`authDomain`、`databaseURL`、`projectId`、`appId`。
+3. 建立 Realtime Database 的 default database，選擇 locked mode。
+4. Authentication → Sign-in providers 啟用 Email/Password。
+5. Authentication → Settings → Authorized domains 加入 `fit-developer.github.io`；本機開發的 `localhost` 通常已在清單中。
+6. Project settings → Service accounts 下載一份服務帳戶 JSON 到本機；建議放在 repository 的 `secrets/service-account.json`（此目錄已被忽略），或在下方命令傳入其他本機路徑。不要把它放進 git。
+
+在 repository 根目錄執行：
+
+```bash
+npm install
+node scripts/setup-prepare.mjs \
+  --web-config /path/to/firebase-web-config.json \
+  --service-account /path/to/service-account.json
+npm run setup:check
+npm run free:check
+npm run setup:firebase
+```
+
+`setup:prepare` 會建立權限為 600 的 `.env.local` 與 `worker/.dev.vars`，產生 32-byte `CREDENTIAL_PEPPER`，只讀取服務帳戶 JSON，不會複製或輸出私鑰；Worker 設定只記住本機檔案路徑，供 Admin SDK 使用。若設定檔已存在，工具會停止；只有確認要覆蓋時才使用 `--force`。同一個 pepper 必須一直保留，否則現有 Firebase Auth 密碼會全部失效。
+
+`setup:firebase` 會建立固定 UID 的 9 個參加者帳戶與 `host-main` 帳戶、建立不存在的 `events/annual-festival` 初始資料，並發布 `firebase/database.rules.json`。重跑時既有帳戶與活動輪次會保留，不會靜默覆蓋 PIN、角色或分組。初始測試憑證是參加者 `1111`、主持人 `host1111`；正式活動前請用更新腳本改掉。
+
+## 部署 Worker Free
+
+先登入 Cloudflare：
+
+```bash
+npx wrangler login
+```
+
+確認 `worker/.dev.vars` 已有完整設定後執行：
+
+```bash
+npm run worker:deploy:free
+```
+
+部署腳本會先執行免費架構檢查，再用 `wrangler secret bulk --config worker/wrangler.jsonc` 從 stdin 上傳 secrets，最後使用 `--strict` 部署。任何 secret 都不會放在 CLI 參數或 log。要只做檢查：
+
+```bash
+npm run worker:deploy:free -- --dry-run
+```
+
+部署完成後，把 Worker URL 填回本機 `.env.local` 的 `VITE_API_BASE_URL`，再重新執行 `npm run setup:prepare`（或手動只更新這個公開欄位）。
+
+## GitHub Pages
+
+Repository Settings → Secrets and variables → Actions → Variables 建立以下公開 repository variables：
+
+```text
+VITE_FIREBASE_API_KEY
+VITE_FIREBASE_AUTH_DOMAIN
+VITE_FIREBASE_DATABASE_URL
+VITE_FIREBASE_PROJECT_ID
+VITE_FIREBASE_APP_ID
+VITE_API_BASE_URL
+```
+
+這些是 Firebase Web config 與 Worker URL，並非服務帳戶 secret。Pages 的 Build and deployment 選擇 **GitHub Actions**。`main` push 會先跑 test 與未設定環境的 preview build；只有 production deploy job 會要求上述 variables 全部存在，避免把未設定的頁面誤當成正式站。
+
+正式網址是：
+
+```text
+https://fit-developer.github.io/annual_festival_card21/
+```
+
+前端 Vite base path 固定為 `/annual_festival_card21/`。本機則執行：
+
+```bash
+npm run dev
+```
+
+要看只在本機運作的示範場，在網址加 `?demo=1`。示範場不是 Firebase live mode，也不會驗證正式 PIN。
+
+## 憑證與活動操作
+
+參加者的生日/PIN 只經 Worker 送入 HMAC；Firebase Auth 儲存的是 opaque password 的雜湊，PIN 不寫入 RTDB、前端或 git。固定 UID 與角色對照由 Worker 驗證，主持人永遠是 `host-main`。
+
+更新單一參加者生日，不需要修改前端：
+
+```bash
+read -r -s -p 'Jacky 新 PIN：' CREDENTIAL; printf '\n'; printf '%s' "$CREDENTIAL" | npm run credentials:update -- --id jacky --credential-stdin; unset CREDENTIAL
+```
+
+更新主持人憑證：
+
+```bash
+read -r -s -p '主持人新憑證：' CREDENTIAL; printf '\n'; printf '%s' "$CREDENTIAL" | npm run credentials:update -- --uid host-main --credential-stdin; unset CREDENTIAL
+```
+
+憑證更新會讓後續登入使用新值；已簽發的 ID token 仍依 Firebase token 有效期運作，必要時請讓使用者重新整理或重新登入。不要把新值貼到 issue、聊天或 shell history。`setup:firebase --reset-test-pins` 是明確的測試重設動作，會把 9 位參加者設為 `1111`、主持人設為 `host1111`。
+
+正式流程是 9 位參加者登入並報到，主持人登入後才能啟動分菜。抽籤由 Worker 產生，使用 RTDB ETag conditional write 只提交一次；揭曉動畫持續 14 秒，結果與分組由 Realtime Database 即時同步。原先的未來撲克牌玩法不在本版本範圍內。
+
+## 本機工具
+
+```bash
+npm run setup:check                         # 只報告缺少哪些設定，不輸出值
+npm run setup:check -- --strict             # 缺設定時以失敗結束
+npm run free:check                          # 檢查沒有 Cloud Functions/付費綁定
+npm run setup:firebase -- --dry-run         # 驗證本機 Admin 設定，不寫 Firebase
+npm run setup:firebase                      # 建立帳戶、初始事件、發布 Rules
+npm test
+npm run build
+```
+
+## 安全邊界
+
+- 不要把 `worker/.dev.vars`、`.env.local`、服務帳戶 JSON、pepper 或私鑰 commit。
+- 不要把 Firebase Admin SDK 放進瀏覽器 bundle；只有本機 seed script 使用它。
+- Worker 的 service-account key 同時用於 custom-token signing 與 RTDB OAuth，必須只放在 Wrangler secret，並在輪替時重新部署。
+- RTDB client rules 禁止 client 寫入活動狀態；Worker 只暴露固定 API。登入 rate limit 儲存在 private RTDB path，避免用 Worker isolate memory 作為安全控制。
+- 四位 PIN 仍然是低熵憑證；維持 per-IP + per-identity rate limit，並在正式活動前更換初始測試值。

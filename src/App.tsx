@@ -1,0 +1,341 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { LogOut, Radio, RefreshCw, WifiOff } from 'lucide-react';
+import type { EventSnapshot, ParticipantId, Phase, Role, Session } from '../shared/domain';
+import { checkedInCount, DRAW_DURATION_MS, visiblePhase } from '../shared/domain';
+import { createGameClient, type GameClient } from './services/game-client';
+import { AuthModal } from './components/AuthModal';
+import { ConfirmDialog } from './components/Modal';
+import { GroupCards } from './components/GroupCards';
+import { HostControls } from './components/HostControls';
+import { Landing } from './components/Landing';
+import { LoadingScreen } from './components/LoadingScreen';
+import { getProgress, TableScene } from './components/TableScene';
+
+const demoRequested = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('demo') === '1';
+
+function friendlyError(error: unknown, fallback: string) {
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  if (!message) return fallback;
+  if (/credential|password|pin|invalid|unauthor/i.test(message)) return '資料不太對，請再確認一次身分與通行碼。';
+  if (/network|offline|connect|firebase|timeout/i.test(message)) return '目前連線不穩，請稍候再試。';
+  if (/full|seat|checked.?in/i.test(message)) return '這一輪已經有人入座，請確認你選的名字。';
+  if (/draw.*(ready|9)|not.*ready/i.test(message)) return '還需要全員報到，才能啟動分菜。';
+  return message.length < 120 ? message : fallback;
+}
+
+function phaseLabel(phase: Phase) {
+  if (phase === 'DRAWING') return '分菜進行中';
+  if (phase === 'REVEALED') return '分組已揭曉';
+  if (phase === 'READY') return '全員待命';
+  return '等待入席';
+}
+
+export default function App() {
+  const [client] = useState<GameClient>(() => createGameClient());
+  const [session, setSession] = useState<Session | null>(null);
+  const [event, setEvent] = useState<EventSnapshot | null>(null);
+  const [booting, setBooting] = useState(true);
+  const [authRole, setAuthRole] = useState<Role>('participant');
+  const [authOpen, setAuthOpen] = useState(false);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState('');
+  const [actionBusy, setActionBusy] = useState(false);
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [appError, setAppError] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    client
+      .getSession()
+      .then((storedSession) => {
+        if (!active) return;
+        setSession(storedSession);
+      })
+      .catch((error) => {
+        if (active) setAppError(friendlyError(error, '暫時無法讀取登入狀態。'));
+      })
+      .finally(() => active && setBooting(false));
+    return () => {
+      active = false;
+    };
+  }, [client]);
+
+  // The public pre-login listener and authenticated listener have different visibility
+  // on the live client, so deliberately resubscribe whenever identity changes.
+  useEffect(() => {
+    let unsubscribe: () => void = () => undefined;
+    try {
+      unsubscribe = client.watchEvent(
+        (snapshot) => setEvent(snapshot),
+        (error) => setAppError(friendlyError(error, '圓桌同步中斷，請重新整理。')),
+      );
+    } catch (error) {
+      setAppError(friendlyError(error, '目前無法連上圓桌。'));
+    }
+    return () => unsubscribe();
+  }, [client, session?.participantId, session?.role]);
+
+  const openAuth = useCallback((role: Role) => {
+    setAuthRole(role);
+    setAuthError('');
+    setAuthOpen(true);
+  }, []);
+
+  const handleLogin = useCallback(
+    async (participantId: ParticipantId | undefined, credential: string) => {
+      setAuthBusy(true);
+      setAuthError('');
+      try {
+        const nextSession = await client.login(authRole, participantId, credential);
+        setSession(nextSession);
+        setAuthOpen(false);
+      } catch (error) {
+        setAuthError(friendlyError(error, '登入沒有完成，請稍後再試。'));
+      } finally {
+        setAuthBusy(false);
+      }
+    },
+    [authRole, client],
+  );
+
+  const handleLogout = useCallback(async () => {
+    setActionBusy(true);
+    try {
+      await client.logout();
+      setSession(null);
+      setAppError('');
+    } catch (error) {
+      setAppError(friendlyError(error, '登出沒有完成，請再試一次。'));
+    } finally {
+      setActionBusy(false);
+    }
+  }, [client]);
+
+  const handleDraw = useCallback(async () => {
+    setActionBusy(true);
+    setAppError('');
+    try {
+      const nextEvent = await client.draw();
+      setEvent(nextEvent);
+    } catch (error) {
+      setAppError(friendlyError(error, '現在還不能啟動分菜，請確認全員都已入席。'));
+    } finally {
+      setActionBusy(false);
+    }
+  }, [client]);
+
+  const handleReset = useCallback(async () => {
+    setActionBusy(true);
+    setAppError('');
+    try {
+      const nextEvent = await client.reset();
+      setEvent(nextEvent);
+      setConfirmReset(false);
+    } catch (error) {
+      setAppError(friendlyError(error, '重置沒有完成，請稍後再試。'));
+    } finally {
+      setActionBusy(false);
+    }
+  }, [client]);
+
+  const handleCheckIn = useCallback(async () => {
+    const checkInClient = client as GameClient & { checkIn?: () => Promise<EventSnapshot> };
+    if (!checkInClient.checkIn) {
+      setAppError('目前版本尚未開放重新入座，請重新登入一次。');
+      return;
+    }
+    setActionBusy(true);
+    setAppError('');
+    try {
+      const nextEvent = await checkInClient.checkIn();
+      setEvent(nextEvent);
+    } catch (error) {
+      setAppError(friendlyError(error, '入座沒有完成，請稍後再試。'));
+    } finally {
+      setActionBusy(false);
+    }
+  }, [client]);
+
+  const handleFillDemoSeats = useCallback(async () => {
+    if (client.mode !== 'demo' || session?.role !== 'host' || !client.fillDemoSeats) return;
+    setActionBusy(true);
+    setAppError('');
+    try {
+      await client.fillDemoSeats();
+    } catch (error) {
+      setAppError(friendlyError(error, '示範座位暫時無法鋪好。'));
+    } finally {
+      setActionBusy(false);
+    }
+  }, [client, session?.role]);
+
+  if (booting) return <LoadingScreen />;
+
+  return (
+    <div className={`app-root${session ? ' app-root--game' : ' app-root--landing'}`}>
+      {session && event ? (
+        <GameShell
+          actionBusy={actionBusy}
+          appError={appError}
+          client={client}
+          event={event}
+          onCheckIn={handleCheckIn}
+          onDraw={handleDraw}
+          onFillDemoSeats={client.mode === 'demo' && session.role === 'host' && client.fillDemoSeats ? handleFillDemoSeats : undefined}
+          onLogout={handleLogout}
+          onReset={() => setConfirmReset(true)}
+          session={session}
+        />
+      ) : (
+        <Landing mode={client.mode} demoRequested={demoRequested} onOpenAuth={openAuth} />
+      )}
+
+      <AuthModal
+        busy={authBusy}
+        demoMode={client.mode === 'demo' || demoRequested}
+        checkedIn={event?.checkedIn}
+        error={authError}
+        onClose={() => !authBusy && setAuthOpen(false)}
+        onRoleChange={(role) => {
+          setAuthRole(role);
+          setAuthError('');
+        }}
+        onSubmit={handleLogin}
+        open={authOpen}
+        role={authRole}
+      />
+      <ConfirmDialog
+        busy={actionBusy}
+        confirmLabel="確認重置"
+        description="本輪的入席狀態與分組結果會清除，所有人都需要重新入座。確定要重置嗎？"
+        onCancel={() => !actionBusy && setConfirmReset(false)}
+        onConfirm={handleReset}
+        open={confirmReset}
+        title="要重置這一輪嗎？"
+      />
+      {appError && !session ? (
+        <div className="toast toast--error" role="alert"><WifiOff size={17} /> {appError}</div>
+      ) : null}
+    </div>
+  );
+}
+
+interface GameShellProps {
+  client: GameClient;
+  event: EventSnapshot;
+  session: Session;
+  actionBusy: boolean;
+  appError: string;
+  onDraw: () => void;
+  onFillDemoSeats?: () => void;
+  onReset: () => void;
+  onLogout: () => void;
+  onCheckIn: () => void;
+}
+
+function GameShell({ client, event, session, actionBusy, appError, onDraw, onFillDemoSeats, onReset, onLogout, onCheckIn }: GameShellProps) {
+  const [now, setNow] = useState(() => client.serverNow());
+  const timerRef = useRef<number | null>(null);
+  const phase = visiblePhase(event, now);
+  const drawing = event.phase === 'DRAWING' && phase === 'DRAWING';
+  const progress = getProgress(event, now);
+  const count = checkedInCount(event);
+  const participantCheckedIn = session.participantId ? Boolean(event.checkedIn?.[session.participantId]) : true;
+
+  useEffect(() => {
+    setNow(client.serverNow());
+    if (event.phase !== 'DRAWING' || !event.draw) return;
+    const revealAt = event.draw.revealAt;
+    const tick = () => {
+      const serverTime = client.serverNow();
+      setNow(serverTime);
+      if (serverTime < revealAt) timerRef.current = window.requestAnimationFrame(tick);
+    };
+    timerRef.current = window.requestAnimationFrame(tick);
+    return () => {
+      if (timerRef.current !== null) window.cancelAnimationFrame(timerRef.current);
+      timerRef.current = null;
+    };
+  }, [client, event.draw?.id, event.phase]);
+
+  return (
+    <div className="game-shell">
+      <header className="game-header">
+        <div className="game-header__brand">
+          <span className="brand-mark__seal brand-mark__seal--small">21</span>
+          <div><b>決戰 21 點 <em>×</em> 黑馬逆襲</b><small>尾牙圓桌分菜分組</small></div>
+        </div>
+        <div className="game-header__status">
+          <span className={`connection-pill connection-pill--${client.mode}`}>
+            {client.mode === 'demo' ? <SparkleDot /> : <Radio size={14} />}
+            {client.mode === 'demo' ? '示範模式・此裝置同步' : '即時同步'}
+          </span>
+          <span className="round-pill">第 {event.round} 輪</span>
+        </div>
+        <div className="game-header__account">
+          <span className="account-avatar">{session.displayName.slice(0, 1)}</span>
+          <span className="account-copy"><b>{session.displayName}</b><small>{session.role === 'host' ? '主持人' : '參賽者'}</small></span>
+          <button aria-label="登出" className="icon-button icon-button--header" disabled={actionBusy} onClick={onLogout} type="button"><LogOut size={18} /></button>
+        </div>
+      </header>
+
+      <main className="game-main">
+        <div className="game-banner">
+          <div><span className="game-banner__kicker">{phaseLabel(phase)}</span><h1>{phase === 'REVEALED' ? '你的隊伍，請上桌！' : '今晚的圓桌，等你來轉動'}</h1></div>
+          <div className="game-banner__count"><span>已入席</span><b>{count}<small>/9</small></b></div>
+        </div>
+        {appError ? <div className="toast toast--inline" role="alert"><WifiOff size={16} /> {appError}</div> : null}
+
+        <div className="game-layout">
+          <div className="game-primary">
+            <TableScene event={event} now={now} phase={phase} highlightParticipantId={session.participantId} />
+            <GroupCards elapsedMs={event.draw ? Math.max(0, now - event.draw.startedAt) : 0} event={event} phase={phase} progress={progress} />
+          </div>
+          <aside className="game-sidebar">
+            {session.role === 'host' ? (
+              <HostControls busy={actionBusy} event={event} onDraw={onDraw} onFillDemoSeats={onFillDemoSeats} onReset={onReset} phase={phase} />
+            ) : (
+              <ParticipantStatus event={event} phase={phase} participantId={session.participantId} checkedIn={participantCheckedIn} busy={actionBusy} onCheckIn={onCheckIn} />
+            )}
+            <div className="rules-card panel-card">
+              <div className="rules-card__heading"><RefreshCw size={17} /><h2>今晚怎麼玩</h2></div>
+              <ol><li><b>全員入席</b><span>9 位參賽者準備好</span></li><li><b>轉動圓桌</b><span>中央菜色依序出發</span></li><li><b>揭曉隊伍</b><span>跟著自己的菜色走</span></li></ol>
+              {drawing ? <p className="rules-card__tip">分菜時間約 {Math.round(DRAW_DURATION_MS / 1000)} 秒，別眨眼！</p> : null}
+            </div>
+          </aside>
+        </div>
+      </main>
+    </div>
+  );
+}
+
+function SparkleDot() {
+  return <span className="sparkle-dot" aria-hidden="true">✦</span>;
+}
+
+interface ParticipantStatusProps {
+  event: EventSnapshot;
+  phase: Phase;
+  participantId?: ParticipantId;
+  checkedIn: boolean;
+  busy: boolean;
+  onCheckIn: () => void;
+}
+
+function ParticipantStatus({ event, phase, participantId, checkedIn, busy, onCheckIn }: ParticipantStatusProps) {
+  const group = participantId && phase === 'REVEALED' ? event.draw?.assignments[participantId] : undefined;
+  const needsCheckIn = Boolean(participantId && !checkedIn && (event.phase === 'WAITING' || event.phase === 'READY'));
+  return (
+    <aside className="participant-status panel-card">
+      <div className="participant-status__heading"><span className="participant-status__icon">✦</span><div><p className="section-eyebrow">YOUR SEAT</p><h2>{group ? '你的隊伍已揭曉' : '你的座位已保留'}</h2></div></div>
+      {group ? <div className={`your-group your-group--${group}`}><span className="your-group__label">你是</span><b>{group === 'bear' ? '黑熊組' : group === 'carp' ? '鯉魚組' : group === 'plum' ? '梅花組' : group === 'bubble_tea' ? '珍奶組' : '黑馬'}</b><span>{group === 'dark_horse' ? '神秘逆襲席，請準備登場！' : '請和隊友一起出賽！'}</span></div> : null}
+      {needsCheckIn ? (
+        <div className="checkin-action"><p>這一輪需要重新入座，準備好就按下報到。</p><button className="button button--primary button--full" disabled={busy} onClick={onCheckIn} type="button">{busy ? '報到中…' : '報到入座'}</button></div>
+      ) : checkedIn ? (
+        <div className="checked-in-note"><span>✓</span><p><b>已入席</b><small>等待主持人開桌</small></p></div>
+      ) : (
+        <div className="checked-in-note checked-in-note--muted"><span>•</span><p><b>尚未入席</b><small>請等待主持人開放</small></p></div>
+      )}
+    </aside>
+  );
+}

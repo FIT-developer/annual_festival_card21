@@ -1,0 +1,12 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "events": {
+      "annual-festival": {
+        ".read": "auth != null && (auth.uid === 'host-main' || auth.uid === 'participant-jacky' || auth.uid === 'participant-brian' || auth.uid === 'participant-berlin' || auth.uid === 'participant-wei' || auth.uid === 'participant-jimmy' || auth.uid === 'participant-jasmine' || auth.uid === 'participant-yoro' || auth.uid === 'participant-r2' || auth.uid === 'participant-winnie')",
+        "checkedIn": { ".read": true }
+      }
+    }
+  }
+}
