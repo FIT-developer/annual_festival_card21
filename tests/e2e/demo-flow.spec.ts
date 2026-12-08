@@ -243,6 +243,7 @@ test('responsive game layouts fit desktop, tablet, and mobile viewports', async 
       }));
       const jimmy = document.querySelector<HTMLElement>('[data-nameplate="jimmy"]')?.getBoundingClientRect();
       const tableHeading = document.querySelector('.table-panel__heading')!.getBoundingClientRect();
+      const legendItems = Array.from(document.querySelectorAll<HTMLElement>('.table-panel__legend > span')).filter((element) => element.checkVisibility());
       const foodNameOverlapPairs: string[] = [];
       for (const food of foodLabels) {
         for (const nameplate of nameplates) {
@@ -260,6 +261,7 @@ test('responsive game layouts fit desktop, tablet, and mobile viewports', async 
         foodLabels: foodLabels.map(({ text }) => text),
         foodNameOverlapPairs,
         tableHeadingGap: Math.min(...nameplates.map((element) => element.getBoundingClientRect().top)) - tableHeading.bottom,
+        tableLegendGap: Math.min(...legendItems.map((element) => element.getBoundingClientRect().top)) - Math.max(...nameplates.map((element) => element.getBoundingClientRect().bottom)),
         jimmyCenterOffset: stage && jimmy ? Math.abs((jimmy.left + jimmy.right) / 2 - (stage.left + stage.right) / 2) : Number.POSITIVE_INFINITY,
         jimmyBottomGap: stage && jimmy ? stage.bottom - jimmy.bottom : Number.NEGATIVE_INFINITY,
         names: names.map((element) => ({
@@ -281,6 +283,7 @@ test('responsive game layouts fit desktop, tablet, and mobile viewports', async 
     expect(geometry.foodLabels.filter(Boolean), `${viewport.name} non-empty food captions`).toHaveLength(8);
     expect(geometry.foodNameOverlapPairs, `${viewport.name} food/name caption overlap`).toEqual([]);
     expect(geometry.tableHeadingGap, `${viewport.name} names clear the table heading`).toBeGreaterThanOrEqual(12);
+    expect(geometry.tableLegendGap, `${viewport.name} names clear the table legend`).toBeGreaterThanOrEqual(8);
     expect(geometry.jimmyCenterOffset, `${viewport.name} Jimmy bottom-center horizontal offset`).toBeLessThanOrEqual(40);
     expect(geometry.jimmyBottomGap, `${viewport.name} Jimmy nameplate near bottom`).toBeLessThanOrEqual(90);
     if (viewport.width > 820 && viewport.height < 600) {
