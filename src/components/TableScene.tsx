@@ -1,4 +1,4 @@
-import { useRef, type CSSProperties } from 'react';
+import { useMemo, useRef, type CSSProperties } from 'react';
 import { Check, ChefHat, CircleHelp, Clock3, Sparkles } from 'lucide-react';
 import type { EventSnapshot, GroupId, ParticipantId, Phase } from '../../shared/domain';
 import { DRAW_DURATION_MS, GROUPS, PARTICIPANTS } from '../../shared/domain';
@@ -12,6 +12,7 @@ import {
 } from './animation';
 import { useNameplateLayout } from './name-layout';
 import { getSeatTarget, SEAT_LAYOUT } from './table-layout';
+import { usePlateMotion } from './plate-motion';
 
 export { getSeatTarget, SEAT_LAYOUT } from './table-layout';
 
@@ -46,6 +47,7 @@ interface TableSceneProps {
   event: EventSnapshot;
   phase: Phase;
   now: number;
+  serverNow: () => number;
   highlightParticipantId?: ParticipantId;
 }
 
@@ -82,13 +84,15 @@ function getProgress(event: EventSnapshot, now: number) {
   return Math.min(1, Math.max(0, (now - event.draw.startedAt) / duration));
 }
 
-export function TableScene({ event, phase, now, highlightParticipantId }: TableSceneProps) {
+export function TableScene({ event, phase, now, serverNow, highlightParticipantId }: TableSceneProps) {
   const assignments = event.draw?.assignments;
   const progress = getProgress(event, now);
   const drawing = phase === 'DRAWING';
   const finished = phase === 'REVEALED';
   const reducedMotion = usePrefersReducedMotion();
   const stageRef = useRef<HTMLDivElement>(null);
+  const targets = useMemo(() => FOOD_SLOTS.map((_, index) => getSeatTarget(getPlateMember(index, assignments)?.id)), [assignments]);
+  usePlateMotion(stageRef, { draw: event.draw, active: drawing, reducedMotion, targets, serverNow });
   const nameLayout = useNameplateLayout(stageRef, SEAT_LAYOUT, `${event.draw?.id ?? 'idle'}:${phase}`);
   const compact = nameLayout.compact;
   const rawElapsed = event.draw ? now - event.draw.startedAt : 0;
@@ -99,7 +103,7 @@ export function TableScene({ event, phase, now, highlightParticipantId }: TableS
   const horseRevealed = Boolean(horse && (finished || elapsed >= CARD_REVEAL_TIMES_MS[4]));
   const plateStates = FOOD_SLOTS.map((group, index) => {
     const member = getPlateMember(index, assignments);
-    const target = getSeatTarget(member?.id);
+    const target = targets[index];
     const state = getPlateTimelineState(index, elapsed, target);
     return { group, index, member, target, state };
   });
@@ -116,14 +120,14 @@ export function TableScene({ event, phase, now, highlightParticipantId }: TableS
           {finished ? '已揭曉' : drawing ? `${Math.round(progress * 100)}%` : '等待開桌'}
         </div>
       </div>
-      <div className={`table-stage${compact ? ' is-compact' : ''}`} ref={stageRef} style={{ '--draw-progress': progress } as CSSProperties}>
+      <div className={`table-stage${compact ? ' is-compact' : ''}${drawing && !reducedMotion ? ' table-stage--drawing' : ''}`} ref={stageRef}>
         <div className="table-shadow" aria-hidden="true" />
         <div className="table-surface">
           <div className="table-inlay" aria-hidden="true" />
           <div
             aria-label="中央轉盤"
             className={`lazy-susan${drawing ? ' lazy-susan--active' : ''}`}
-            style={{ '--spinner-angle': `${spinnerAngle}deg` } as CSSProperties}
+            style={{ '--spinner-angle': `${drawing ? 1080 : spinnerAngle}deg` } as CSSProperties}
           >
             <span className="lazy-susan__center-label">{drawing ? '分菜中' : finished ? '' : '準備開桌'}</span>
           </div>
@@ -132,7 +136,7 @@ export function TableScene({ event, phase, now, highlightParticipantId }: TableS
 
         {/* These eight DOM nodes persist for the entire draw. Their only source of truth
             is the server-relative timeline above; there are no fading ghost/seat copies. */}
-        {plateStates.map(({ group, index, member, state }) => (
+        {plateStates.map(({ group, index, member, target, state }) => (
           <div
             aria-label={`${GROUP_BY_ID[group].name}${state.arrived && member ? `・${member.name}` : ''}`}
             className={`draw-plate${state.departed ? ' is-flying' : ''}${state.arrived ? ' is-arrived' : ''}`}
@@ -140,7 +144,10 @@ export function TableScene({ event, phase, now, highlightParticipantId }: TableS
             data-recipient={member?.id || ''}
             data-state={state.arrived ? 'arrived' : state.departed ? 'flying' : 'center'}
             key={`plate-${index}`}
-            style={{ left: `${state.position.x}%`, top: `${state.position.y}%` } as CSSProperties}
+            style={{
+              '--plate-x': drawing && !reducedMotion ? target.x : state.position.x,
+              '--plate-y': drawing && !reducedMotion ? target.y : state.position.y,
+            } as CSSProperties}
           >
             <div className="draw-plate__dish"><MascotSprite group={group} /></div>
             <span className="draw-plate__label">{GROUP_BY_ID[group].shortName}</span>

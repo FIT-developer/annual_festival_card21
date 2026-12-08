@@ -183,6 +183,7 @@ export function useNameplateLayout(
     const stage = stageRef.current;
     if (!stage) return;
     let disposed = false;
+    let lastMeasurements = '';
     const schedule = () => {
       if (frameRef.current !== null) return;
       frameRef.current = scheduleFrame(() => {
@@ -192,7 +193,6 @@ export function useNameplateLayout(
         const width = stageRect.width;
         const height = stageRect.height;
         const isCompact = width > 0 && width < 420;
-        setCompact((previous) => (previous === isCompact ? previous : isCompact));
         const measurements = anchors.map((anchor) => {
           const element = stage.querySelector<HTMLElement>(`[data-nameplate="${anchor.id}"]`);
           return {
@@ -207,6 +207,10 @@ export function useNameplateLayout(
         // label inside the smaller circular stage needlessly pushes the bottom
         // name over its plate. Use that gutter while respecting viewport edges.
         const gutter = Math.max(0, Math.min(16, stageRect.left - 4, window.innerWidth - stageRect.right - 4));
+        const signature = JSON.stringify([width, height, gutter, measurements.map(({ width, height }) => [width, height])]);
+        if (signature === lastMeasurements) return;
+        lastMeasurements = signature;
+        setCompact((previous) => (previous === isCompact ? previous : isCompact));
         const corrections = layoutNameplates(measurements, width, height, -gutter);
         const nextOffsets = Object.fromEntries(anchors.map((anchor) => [anchor.id, {
           x: (corrections[anchor.id]?.x ?? 0) + (((anchor.labelX ?? anchor.x) - anchor.x) / 100) * width,

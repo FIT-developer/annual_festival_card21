@@ -80,7 +80,7 @@ function GroupCardsContent({ event, phase, elapsedMs }: { event: EventSnapshot; 
                   })}
                 </div>
               )}
-              <div className="group-card__progress" aria-hidden="true"><span style={{ width: `${cardProgress}%` }} /></div>
+              <div className="group-card__progress" aria-hidden="true"><span style={{ transform: `scaleX(${cardProgress / 100})` }} /></div>
             </article>
           );
         })}

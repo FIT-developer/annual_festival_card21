@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { LogOut, Radio, RefreshCw, WifiOff } from 'lucide-react';
 import type { EventSnapshot, ParticipantId, Phase, Role, Session } from '../shared/domain';
 import { checkedInCount, DRAW_DURATION_MS, visiblePhase } from '../shared/domain';
@@ -235,7 +235,6 @@ interface GameShellProps {
 
 function GameShell({ client, event, session, actionBusy, appError, onDraw, onFillDemoSeats, onReset, onLogout, onCheckIn }: GameShellProps) {
   const [now, setNow] = useState(() => client.serverNow());
-  const timerRef = useRef<number | null>(null);
   const phase = visiblePhase(event, now);
   const drawing = event.phase === 'DRAWING' && phase === 'DRAWING';
   const progress = getProgress(event, now);
@@ -246,17 +245,20 @@ function GameShell({ client, event, session, actionBusy, appError, onDraw, onFil
     setNow(client.serverNow());
     if (event.phase !== 'DRAWING' || !event.draw) return;
     const revealAt = event.draw.revealAt;
+    let timer: number | undefined;
     const tick = () => {
+      window.clearTimeout(timer);
       const serverTime = client.serverNow();
       setNow(serverTime);
-      if (serverTime < revealAt) timerRef.current = window.requestAnimationFrame(tick);
+      if (serverTime < revealAt) timer = window.setTimeout(tick, Math.min(100, revealAt - serverTime));
     };
-    timerRef.current = window.requestAnimationFrame(tick);
+    tick();
+    document.addEventListener('visibilitychange', tick);
     return () => {
-      if (timerRef.current !== null) window.cancelAnimationFrame(timerRef.current);
-      timerRef.current = null;
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', tick);
     };
-  }, [client, event.draw?.id, event.phase]);
+  }, [client, event.draw?.id, event.draw?.revealAt, event.phase]);
 
   return (
     <div className="game-shell">
@@ -288,7 +290,7 @@ function GameShell({ client, event, session, actionBusy, appError, onDraw, onFil
 
         <div className="game-layout">
           <div className="game-primary">
-            <TableScene event={event} now={now} phase={phase} highlightParticipantId={session.participantId} />
+            <TableScene event={event} now={now} serverNow={client.serverNow} phase={phase} highlightParticipantId={session.participantId} />
           </div>
           <aside className="game-sidebar">
             {session.role === 'host' ? (

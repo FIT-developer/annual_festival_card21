@@ -139,7 +139,7 @@ test('host reveal keeps seats fixed while only the center turns, then reveals al
   await expect(page.locator('.table-seat').first()).toHaveCSS('animation-name', 'none');
 
   // The center turn is server-relative and the first curved flight starts after the spin.
-  await expect.poll(async () => Number(await page.locator('.lazy-susan').evaluate((element) => element.style.getPropertyValue('--spinner-angle').replace('deg', ''))), { timeout: 7_000 }).toBeGreaterThan(0);
+  await expect.poll(() => page.locator('.lazy-susan').evaluate((element) => element.getAnimations().some((animation) => animation.playState === 'running' && Number(animation.currentTime) > 0)), { timeout: 7_000 }).toBe(true);
   await expect.poll(() => page.locator('.draw-plate.is-flying').count(), { timeout: 8_000 }).toBeGreaterThan(0);
   expect(await page.locator('.draw-plate.is-arrived').count()).toBeLessThan(8);
   const seatPositionsDuring = await seats.evaluateAll((items) => items.map((item) => [
