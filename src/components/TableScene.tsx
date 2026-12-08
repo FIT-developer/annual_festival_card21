@@ -9,22 +9,11 @@ import {
   getSpinnerAngle,
   usePrefersReducedMotion,
   CARD_REVEAL_TIMES_MS,
-  type Point,
 } from './animation';
 import { useNameplateLayout } from './name-layout';
+import { getSeatTarget, SEAT_LAYOUT } from './table-layout';
 
-export const SEAT_LAYOUT = [
-  { id: 'host', label: '主持人', x: 50, y: 3, type: 'host' as const },
-  { id: 'winnie', label: 'Winnie', x: 76, y: 10, type: 'participant' as const },
-  { id: 'r2', label: 'R2', x: 91, y: 30, type: 'participant' as const },
-  { id: 'yoro', label: 'Yoro', x: 91, y: 69, type: 'participant' as const },
-  { id: 'jasmine', label: 'Jasmine', x: 76, y: 90, type: 'participant' as const },
-  { id: 'jimmy', label: 'Jimmy', x: 50, y: 97, type: 'participant' as const },
-  { id: 'wei', label: 'Wei', x: 24, y: 90, type: 'participant' as const },
-  { id: 'berlin', label: 'Berlin', x: 9, y: 69, type: 'participant' as const },
-  { id: 'brian', label: 'Brian', x: 9, y: 30, type: 'participant' as const },
-  { id: 'jacky', label: 'Jacky', x: 24, y: 10, type: 'participant' as const },
-] as const;
+export { getSeatTarget, SEAT_LAYOUT } from './table-layout';
 
 const GROUP_ORDER: GroupId[] = ['bear', 'carp', 'plum', 'bubble_tea'];
 const GROUP_BY_ID = Object.fromEntries(GROUPS.map((group) => [group.id, group])) as Record<GroupId, (typeof GROUPS)[number]>;
@@ -93,19 +82,6 @@ function getProgress(event: EventSnapshot, now: number) {
   return Math.min(1, Math.max(0, (now - event.draw.startedAt) / duration));
 }
 
-export function getSeatTarget(participantId: ParticipantId | undefined, compact = false): Point {
-  const seat = SEAT_LAYOUT.find((item) => item.id === participantId);
-  const target = { x: 50 + ((seat?.x ?? 50) - 50) * 0.72, y: 50 + ((seat?.y ?? 50) - 50) * 0.72 };
-  if (participantId === 'brian' || participantId === 'r2') target.y = 42.5;
-  if (participantId === 'berlin' || participantId === 'yoro') target.y = 54.5;
-  if (participantId === 'jacky') { target.x = 30; target.y = 24.5; }
-  if (participantId === 'winnie') { target.x = 70; target.y = 24.5; }
-  if (participantId === 'wei') { target.x = 30; target.y = 74; }
-  if (participantId === 'jasmine') { target.x = 70; target.y = 74; }
-  if (participantId === 'jimmy') target.y = 82;
-  return target;
-}
-
 export function TableScene({ event, phase, now, highlightParticipantId }: TableSceneProps) {
   const assignments = event.draw?.assignments;
   const progress = getProgress(event, now);
@@ -119,11 +95,11 @@ export function TableScene({ event, phase, now, highlightParticipantId }: TableS
   const elapsed = reducedMotion && drawing ? DRAW_DURATION_MS : rawElapsed;
   const spinnerAngle = getSpinnerAngle(Math.max(0, elapsed));
   const horse = PARTICIPANTS.find((participant) => assignments?.[participant.id] === 'dark_horse');
-  const horseTarget = getSeatTarget(horse?.id, compact);
+  const horseTarget = getSeatTarget(horse?.id);
   const horseRevealed = Boolean(horse && (finished || elapsed >= CARD_REVEAL_TIMES_MS[4]));
   const plateStates = FOOD_SLOTS.map((group, index) => {
     const member = getPlateMember(index, assignments);
-    const target = getSeatTarget(member?.id, compact);
+    const target = getSeatTarget(member?.id);
     const state = getPlateTimelineState(index, elapsed, target);
     return { group, index, member, target, state };
   });
@@ -171,7 +147,7 @@ export function TableScene({ event, phase, now, highlightParticipantId }: TableS
           </div>
         ))}
         {horseRevealed && horse ? (
-          <div className="seat-horse-badge" aria-label={`${horse.name}・黑馬`} style={{ left: `${horseTarget.x}%`, top: `${horseTarget.y}%` }}>
+          <div className="seat-horse-badge" data-recipient={horse.id} aria-label={`${horse.name}・黑馬`} style={{ left: `${horseTarget.x}%`, top: `${horseTarget.y}%` }}>
             <MascotSprite group="dark_horse" />
             <b>黑馬</b>
           </div>

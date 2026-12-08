@@ -364,7 +364,7 @@ a { color: inherit; }
 
 .draw-state__clock { animation: tick .85s ease-in-out infinite alternate; }
 
-.table-stage { position: relative; width: min(100%, 640px); aspect-ratio: 1; margin: 28px auto 0; }
+.table-stage { position: relative; width: min(100%, 640px); aspect-ratio: 1; margin: 32px auto 0; }
 
 .table-shadow { position: absolute; z-index: 0; top: 51%; left: 50%; width: 86%; height: 70%; border-radius: 50%; background: rgba(105, 50, 27, .23); filter: blur(20px); transform: translate(-50%, -44%); }
 
@@ -420,7 +420,7 @@ a { color: inherit; }
 
 .table-seat--host .chair-back { border-color: #9e6c28; background: linear-gradient(135deg, #ecc35f, #c1872f); box-shadow: 0 7px 0 #916126, inset 0 0 0 4px rgba(255, 244, 174, .2); }
 
-.seat-nameplate { position: absolute; top: calc(50% + var(--label-offset-y, 0px)); left: calc(50% + var(--label-offset-x, 0px)); display: grid; width: max-content; min-width: max-content; max-width: none; min-height: 44px; grid-template-columns: max-content max-content; align-items: center; column-gap: 5px; overflow: visible; border: 1px solid rgba(113, 59, 37, .18); border-radius: 9px; padding: 5px 7px 5px 5px; background: rgba(255, 252, 246, .96); box-shadow: 0 4px 9px rgba(107, 51, 27, .17); transform: translate(-50%, -50%); }
+.seat-nameplate { position: absolute; top: calc(50% + var(--label-offset-y, 0px)); left: calc(50% + var(--label-offset-x, 0px)); display: grid; width: max-content; min-width: max-content; max-width: none; min-height: 55px; grid-template-columns: max-content max-content; align-items: center; column-gap: 5px; overflow: visible; border: 1px solid rgba(113, 59, 37, .18); border-radius: 9px; padding: 5px 7px 5px 5px; background: rgba(255, 252, 246, .96); box-shadow: 0 4px 9px rgba(107, 51, 27, .17); transform: translate(-50%, -50%); }
 
 .seat-nameplate__avatar { display: grid; width: 25px; height: 25px; place-items: center; border-radius: 50%; background: #f2d4a9; color: var(--orange-dark); font-size: 12px; font-weight: 900; }
 
@@ -436,7 +436,7 @@ a { color: inherit; }
 
 .table-stage.is-compact .seat-nameplate__avatar { display: none; }
 
-.table-stage.is-compact .seat-nameplate { grid-template-columns: max-content; min-width: 70px; min-height: 36px; padding: 5px 8px; }
+.table-stage.is-compact .seat-nameplate { grid-template-columns: max-content; min-width: 58px; min-height: 55px; padding: 5px 8px; }
 
 .table-seat.is-you .seat-nameplate { border-color: var(--orange); box-shadow: 0 0 0 3px rgba(226, 102, 50, .14), 0 5px 10px rgba(107, 51, 27, .18); }
 
@@ -444,7 +444,7 @@ a { color: inherit; }
 
 .seat-dish { display: none; }
 
-.table-panel__legend { display: flex; align-items: center; gap: 16px; padding: 24px 3px 0; color: var(--muted); font-size: 10px; font-weight: 600; }
+.table-panel__legend { display: flex; align-items: center; gap: 16px; padding: 28px 3px 0; color: var(--muted); font-size: 10px; font-weight: 600; }
 
 .table-panel__legend span { display: inline-flex; align-items: center; gap: 5px; }
 
@@ -757,7 +757,7 @@ a { color: inherit; }
   .table-seat { width: 86px; height: 67px; }
   .chair-back { width: 48px; height: 39px; border-width: 2px; border-radius: 14px 14px 8px 8px; box-shadow: 0 5px 0 #70252b, inset 0 0 0 3px rgba(255, 177, 115, .14); }
   .table-seat--host .chair-back { box-shadow: 0 5px 0 #916126, inset 0 0 0 3px rgba(255, 244, 174, .2); }
-  .seat-nameplate { min-width: 86px; min-height: 40px; grid-template-columns: 25px minmax(0, 1fr); gap: 4px; padding: 4px 5px 4px 4px; border-radius: 7px; }
+  .seat-nameplate { min-width: 86px; min-height: 55px; grid-template-columns: 25px minmax(0, 1fr); gap: 4px; padding: 4px 5px 4px 4px; border-radius: 7px; }
   .seat-nameplate__avatar { width: 25px; height: 25px; font-size: 12px; }
   .seat-nameplate__name { font-size: 14px; }
   .seat-nameplate__role { font-size: 12px; }
@@ -795,4 +795,4 @@ a { color: inherit; }
 }
 
 .table-stage.is-compact .seat-nameplate__avatar { display: none; }
-.table-stage.is-compact .seat-nameplate { width: max-content; min-width: 70px; max-width: none; grid-template-columns: max-content; }
+.table-stage.is-compact .seat-nameplate { width: max-content; min-width: 58px; max-width: none; grid-template-columns: max-content; }

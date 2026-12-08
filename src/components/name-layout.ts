@@ -4,6 +4,8 @@ export interface NameAnchor {
   id: string;
   x: number;
   y: number;
+  labelX?: number;
+  labelY?: number;
 }
 
 export interface NameMeasurement extends NameAnchor {
@@ -195,8 +197,8 @@ export function useNameplateLayout(
           const element = stage.querySelector<HTMLElement>(`[data-nameplate="${anchor.id}"]`);
           return {
             ...anchor,
-            x: (anchor.x / 100) * width,
-            y: (anchor.y / 100) * height,
+            x: ((anchor.labelX ?? anchor.x) / 100) * width,
+            y: ((anchor.labelY ?? anchor.y) / 100) * height,
             width: Math.max(1, element?.offsetWidth ?? 1),
             height: Math.max(1, element?.offsetHeight ?? 1),
           };
@@ -205,7 +207,11 @@ export function useNameplateLayout(
         // label inside the smaller circular stage needlessly pushes the bottom
         // name over its plate. Use that gutter while respecting viewport edges.
         const gutter = Math.max(0, Math.min(16, stageRect.left - 4, window.innerWidth - stageRect.right - 4));
-        const nextOffsets = layoutNameplates(measurements, width, height, -gutter);
+        const corrections = layoutNameplates(measurements, width, height, -gutter);
+        const nextOffsets = Object.fromEntries(anchors.map((anchor) => [anchor.id, {
+          x: (corrections[anchor.id]?.x ?? 0) + (((anchor.labelX ?? anchor.x) - anchor.x) / 100) * width,
+          y: (corrections[anchor.id]?.y ?? 0) + (((anchor.labelY ?? anchor.y) - anchor.y) / 100) * height,
+        }]));
         setOffsets((previous) => (sameOffsets(previous, nextOffsets) ? previous : nextOffsets));
       });
     };

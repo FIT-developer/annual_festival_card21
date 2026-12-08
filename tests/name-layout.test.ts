@@ -23,7 +23,7 @@ describe('compact nameplate layout', () => {
   }
 
   it('keeps every compact food destination apart for any possible horse selection', () => {
-    const targets = PARTICIPANTS.map((participant) => getSeatTarget(participant.id, true));
+    const targets = PARTICIPANTS.map((participant) => getSeatTarget(participant.id));
     for (let i = 0; i < targets.length; i++) {
       for (let j = i + 1; j < targets.length; j++) {
         const overlapping = Math.abs(targets[i].x - targets[j].x) < 11 && Math.abs(targets[i].y - targets[j].y) < 11;
