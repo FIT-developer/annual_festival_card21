@@ -162,9 +162,16 @@ test('responsive game layouts fit desktop, tablet, and mobile viewports', async 
   const viewports = [
     { name: 'game-desktop-1440x1000', width: 1440, height: 1000 },
     { name: 'game-ipad-1024x768', width: 1024, height: 768 },
+    { name: 'game-tablet-900x1000', width: 900, height: 1000 },
+    { name: 'game-tablet-821x1180', width: 821, height: 1180 },
+    { name: 'game-tablet-820x1180', width: 820, height: 1180 },
+    { name: 'game-tablet-768x1024', width: 768, height: 1024 },
+    { name: 'game-mobile-600x900', width: 600, height: 900 },
+    { name: 'game-mobile-430x932', width: 430, height: 932 },
     { name: 'game-mobile-390x844', width: 390, height: 844 },
     { name: 'game-mobile-360x844', width: 360, height: 844 },
     { name: 'game-mobile-320x844', width: 320, height: 844 },
+    { name: 'game-landscape-844x390', width: 844, height: 390 },
   ];
 
   for (const viewport of viewports) {
@@ -175,11 +182,53 @@ test('responsive game layouts fit desktop, tablet, and mobile viewports', async 
       innerWidth: window.innerWidth,
       documentScrollWidth: document.documentElement.scrollWidth,
       bodyScrollWidth: document.body.scrollWidth,
+      documentScrollHeight: document.documentElement.scrollHeight,
     }));
     expect(metrics.documentScrollWidth, `${viewport.name} document overflow`).toBeLessThanOrEqual(metrics.innerWidth);
     expect(metrics.bodyScrollWidth, `${viewport.name} body overflow`).toBeLessThanOrEqual(metrics.innerWidth);
     await expect(page.locator('.game-banner h1')).toBeVisible();
     await expect(page.locator('.host-controls')).toBeVisible();
+    const copyLayout = await page.evaluate(() => {
+      const pills = Array.from(document.querySelectorAll<HTMLElement>('.connection-pill, .round-pill, .draw-state'));
+      const clippedText: string[] = [];
+      const walker = document.createTreeWalker(document.querySelector('.game-shell')!, NodeFilter.SHOW_TEXT);
+      while (walker.nextNode()) {
+        const node = walker.currentNode;
+        const text = node.textContent?.trim();
+        const element = node.parentElement;
+        if (!text || !element?.checkVisibility()) continue;
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        const rects = Array.from(range.getClientRects());
+        for (let ancestor: HTMLElement | null = element; ancestor; ancestor = ancestor.parentElement) {
+          if (!['hidden', 'clip', 'auto', 'scroll'].includes(getComputedStyle(ancestor).overflowX)) continue;
+          const box = ancestor.getBoundingClientRect();
+          if (rects.some((rect) => rect.left < box.left - 1 || rect.right > box.right + 1)) {
+            clippedText.push(text);
+            break;
+          }
+        }
+      }
+      return {
+        brandTop: document.querySelector('.game-header__brand')!.getBoundingClientRect().top,
+        clippedText,
+        pills: pills.map((pill) => {
+          const range = document.createRange();
+          range.selectNodeContents(pill);
+          const box = pill.getBoundingClientRect();
+          const content = range.getBoundingClientRect();
+          return { text: pill.textContent?.trim(), leftPadding: content.left - box.left, rightPadding: box.right - content.right };
+        }),
+      };
+    });
+    expect(copyLayout.clippedText, `${viewport.name} clipped page copy`).toEqual([]);
+    for (const pill of copyLayout.pills) {
+      expect(pill.leftPadding, `${viewport.name} ${pill.text} left padding`).toBeGreaterThanOrEqual(5);
+      expect(pill.rightPadding, `${viewport.name} ${pill.text} right padding`).toBeGreaterThanOrEqual(5);
+    }
+    if (viewport.width <= 600) {
+      expect(copyLayout.brandTop, `${viewport.name} header top breathing room`).toBeGreaterThanOrEqual(24);
+    }
     const geometry = await page.evaluate(() => {
       const stage = document.querySelector<HTMLElement>('.table-stage')?.getBoundingClientRect();
       const plates = Array.from(document.querySelectorAll<HTMLElement>('.draw-plate')).map((element) => ({
@@ -193,6 +242,7 @@ test('responsive game layouts fit desktop, tablet, and mobile viewports', async 
         rect: element.getBoundingClientRect(),
       }));
       const jimmy = document.querySelector<HTMLElement>('[data-nameplate="jimmy"]')?.getBoundingClientRect();
+      const tableHeading = document.querySelector('.table-panel__heading')!.getBoundingClientRect();
       const foodNameOverlapPairs: string[] = [];
       for (const food of foodLabels) {
         for (const nameplate of nameplates) {
@@ -209,6 +259,7 @@ test('responsive game layouts fit desktop, tablet, and mobile viewports', async 
         minSeatFontSize: Math.min(...names.map((element) => Number.parseFloat(getComputedStyle(element).fontSize))),
         foodLabels: foodLabels.map(({ text }) => text),
         foodNameOverlapPairs,
+        tableHeadingGap: Math.min(...nameplates.map((element) => element.getBoundingClientRect().top)) - tableHeading.bottom,
         jimmyCenterOffset: stage && jimmy ? Math.abs((jimmy.left + jimmy.right) / 2 - (stage.left + stage.right) / 2) : Number.POSITIVE_INFINITY,
         jimmyBottomGap: stage && jimmy ? stage.bottom - jimmy.bottom : Number.NEGATIVE_INFINITY,
         names: names.map((element) => ({
@@ -229,8 +280,12 @@ test('responsive game layouts fit desktop, tablet, and mobile viewports', async 
     expect(geometry.minSeatFontSize, `${viewport.name} seat-name font size`).toBeGreaterThanOrEqual(14);
     expect(geometry.foodLabels.filter(Boolean), `${viewport.name} non-empty food captions`).toHaveLength(8);
     expect(geometry.foodNameOverlapPairs, `${viewport.name} food/name caption overlap`).toEqual([]);
+    expect(geometry.tableHeadingGap, `${viewport.name} names clear the table heading`).toBeGreaterThanOrEqual(12);
     expect(geometry.jimmyCenterOffset, `${viewport.name} Jimmy bottom-center horizontal offset`).toBeLessThanOrEqual(40);
     expect(geometry.jimmyBottomGap, `${viewport.name} Jimmy nameplate near bottom`).toBeLessThanOrEqual(90);
+    if (viewport.width > 820 && viewport.height < 600) {
+      expect(geometry.stageRect?.width, `${viewport.name} usable table size while scrolling`).toBeGreaterThanOrEqual(320);
+    }
     expect(geometry.names.map((item) => item.text).sort(), `${viewport.name} complete seat names`).toEqual([...EXPECTED_SEAT_NAMES].sort());
     for (const name of geometry.names) {
       expect(name.scrollWidth, `${viewport.name} ${name.text} clipped`).toBeLessThanOrEqual(name.clientWidth + 1);
@@ -241,7 +296,8 @@ test('responsive game layouts fit desktop, tablet, and mobile viewports', async 
       expect(rect.left, `${viewport.name} nameplate left edge`).toBeGreaterThanOrEqual(-1);
       expect(rect.right, `${viewport.name} nameplate right edge`).toBeLessThanOrEqual(viewport.width + 1);
       expect(rect.top, `${viewport.name} nameplate top edge`).toBeGreaterThanOrEqual(-1);
-      expect(rect.bottom, `${viewport.name} nameplate bottom edge rect=${JSON.stringify(rect)} stage=${JSON.stringify(geometry.stageRect)}`).toBeLessThanOrEqual(viewport.height + 1);
+      const bottomLimit = viewport.height < 600 ? metrics.documentScrollHeight : viewport.height;
+      expect(rect.bottom, `${viewport.name} nameplate bottom edge rect=${JSON.stringify(rect)} stage=${JSON.stringify(geometry.stageRect)}`).toBeLessThanOrEqual(bottomLimit + 1);
     }
     for (let index = 0; index < geometry.nameplateRects.length; index += 1) {
       for (let other = index + 1; other < geometry.nameplateRects.length; other += 1) {
