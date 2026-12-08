@@ -362,7 +362,7 @@ a { color: inherit; }
 
 .draw-state__clock { animation: tick .85s ease-in-out infinite alternate; }
 
-.table-stage { position: relative; width: min(100%, 700px); aspect-ratio: 1; margin: 12px auto 0; }
+.table-stage { position: relative; width: min(100%, 640px); aspect-ratio: 1; margin: 12px auto 0; }
 
 .table-shadow { position: absolute; z-index: 0; top: 51%; left: 50%; width: 86%; height: 70%; border-radius: 50%; background: rgba(105, 50, 27, .23); filter: blur(20px); transform: translate(-50%, -44%); }
 

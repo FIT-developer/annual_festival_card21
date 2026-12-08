@@ -96,8 +96,8 @@ function getProgress(event: EventSnapshot, now: number) {
 export function getSeatTarget(participantId: ParticipantId | undefined, compact = false): Point {
   const seat = SEAT_LAYOUT.find((item) => item.id === participantId);
   const target = { x: 50 + ((seat?.x ?? 50) - 50) * 0.72, y: 50 + ((seat?.y ?? 50) - 50) * 0.72 };
-  if (participantId === 'brian' || participantId === 'r2') target.y = 43;
-  if (participantId === 'berlin' || participantId === 'yoro') target.y = 56;
+  if (participantId === 'brian' || participantId === 'r2') target.y = 42.5;
+  if (participantId === 'berlin' || participantId === 'yoro') target.y = 54.5;
   if (participantId === 'jacky') { target.x = 30; target.y = 24.5; }
   if (participantId === 'winnie') { target.x = 70; target.y = 24.5; }
   if (participantId === 'wei') { target.x = 30; target.y = 74; }
