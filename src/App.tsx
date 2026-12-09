@@ -2,7 +2,7 @@ import type { Competition, CompetitionCommand } from '../shared/competition';
 import { CompetitionPanel } from './components/CompetitionPanel';
 import './competition.css';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
-import { LogOut, Radio, RefreshCw, WifiOff } from 'lucide-react';
+import { ChevronDown, LogOut, Radio, RefreshCw, WifiOff } from 'lucide-react';
 import type { EventSnapshot, ParticipantId, Phase, Role, Session } from '../shared/domain';
 import { checkedInCount, DRAW_DURATION_MS, visiblePhase } from '../shared/domain';
 import { createGameClient, type GameClient } from './services/game-client';
@@ -304,16 +304,19 @@ function GameShell({ client, event, session, actionBusy, appError, onDraw, onFil
             <TableScene event={event} now={now} serverNow={client.serverNow} phase={phase} highlightParticipantId={session.participantId} />
           </div>
           <aside className="game-sidebar">
+            <details className="rules-card panel-card" open>
+              <summary className="rules-card__heading">
+                <RefreshCw size={17} aria-hidden="true" /><h2>今晚怎麼玩</h2>
+                <span className="rules-card__toggle" aria-hidden="true"><span className="rules-card__expand-label">展開</span><span className="rules-card__collapse-label">收合</span><ChevronDown size={18} /></span>
+              </summary>
+              <ol><li><b>全員入席</b><span>9 位參賽者準備好</span></li><li><b>轉動圓桌</b><span>中央菜色依序出發</span></li><li><b>揭曉隊伍</b><span>跟著自己的菜色走</span></li></ol>
+              {drawing ? <p className="rules-card__tip">分菜時間約 {Math.round(DRAW_DURATION_MS / 1000)} 秒，別眨眼！</p> : null}
+            </details>
             {session.role === 'host' ? (
               <HostControls competitionNavigation={view === 'table' && phase === 'REVEALED' ? viewNavigation : undefined} busy={actionBusy} event={event} onDraw={onDraw} onFillDemoSeats={onFillDemoSeats} onReset={onReset} phase={phase} />
             ) : (
               <ParticipantStatus competitionNavigation={view === 'table' && phase === 'REVEALED' ? viewNavigation : undefined} event={event} phase={phase} participantId={session.participantId} checkedIn={participantCheckedIn} busy={actionBusy} onCheckIn={onCheckIn} />
             )}
-            <div className="rules-card panel-card">
-              <div className="rules-card__heading"><RefreshCw size={17} /><h2>今晚怎麼玩</h2></div>
-              <ol><li><b>全員入席</b><span>9 位參賽者準備好</span></li><li><b>轉動圓桌</b><span>中央菜色依序出發</span></li><li><b>揭曉隊伍</b><span>跟著自己的菜色走</span></li></ol>
-              {drawing ? <p className="rules-card__tip">分菜時間約 {Math.round(DRAW_DURATION_MS / 1000)} 秒，別眨眼！</p> : null}
-            </div>
           </aside>
           <GroupCards elapsedMs={event.draw ? Math.max(0, now - event.draw.startedAt) : 0} event={event} phase={phase} progress={progress} />
         </div>

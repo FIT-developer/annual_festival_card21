@@ -61,22 +61,31 @@ async function expectPanelLayout(page: Page, label: string) {
   if (panels.width <= 820) {
     expect(panels.controls.top - panels.table.bottom, `${label} controls immediately after table`).toBeGreaterThanOrEqual(10);
     expect(panels.groups.top - panels.controls.bottom, `${label} controls before results`).toBeGreaterThanOrEqual(10);
-    expect(panels.rules.top - panels.groups.bottom, `${label} instructions after results`).toBeGreaterThanOrEqual(10);
+    expect(panels.table.top - panels.rules.bottom, `${label} instructions first`).toBeGreaterThanOrEqual(10);
   } else {
     expect(panels.controls.left - panels.table.right, `${label} desktop control sidebar`).toBeGreaterThanOrEqual(10);
     expect(panels.groups.top - panels.table.bottom, `${label} desktop results below table`).toBeGreaterThanOrEqual(10);
-    expect(panels.rules.top - panels.controls.bottom, `${label} desktop instructions below controls`).toBeGreaterThanOrEqual(10);
+    expect(panels.controls.top - panels.rules.bottom, `${label} desktop instructions above controls`).toBeGreaterThanOrEqual(10);
   }
 }
 
-test('mobile host controls come before results and instructions stay available during the draw', async ({ page }) => {
+test('mobile instructions come first and can stay collapsed while the draw updates', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await openDemo(page);
   await loginHost(page);
   await expectPanelLayout(page, 'mobile ready');
+  const instructions = page.locator('.rules-card');
+  await expect(instructions).toHaveAttribute('open', '');
+  await instructions.locator('summary').click();
+  await expect(instructions).not.toHaveAttribute('open');
+  await expect(instructions.locator('ol')).toBeHidden();
   await page.getByRole('button', { name: '啟動分菜' }).click();
   await expect(page.locator('.lazy-susan--active')).toHaveCount(1);
   await expect(page.getByRole('button', { name: '分菜進行中…' })).toBeDisabled();
+  await expect(instructions).not.toHaveAttribute('open');
+  await instructions.locator('summary').focus();
+  await page.keyboard.press('Enter');
+  await expect(instructions).toHaveAttribute('open', '');
   await expect(page.locator('.rules-card__tip')).toContainText('分菜時間約 14 秒');
   await expectPanelLayout(page, 'mobile drawing');
 });
@@ -211,6 +220,7 @@ test('responsive game layouts fit desktop, tablet, and mobile viewports', async 
 
   for (const viewport of viewports) {
     await page.setViewportSize({ width: viewport.width, height: viewport.height });
+    await page.evaluate(() => window.scrollTo(0, 0));
     await page.waitForTimeout(100);
     await expect(page.locator('.game-shell')).toBeVisible();
     const metrics = await page.evaluate(() => ({
@@ -265,6 +275,8 @@ test('responsive game layouts fit desktop, tablet, and mobile viewports', async 
     if (viewport.width <= 600) {
       expect(copyLayout.brandTop, `${viewport.name} header top breathing room`).toBeGreaterThanOrEqual(24);
     }
+    // Instructions lead the mobile page; inspect the table after scrolling to it.
+    if (viewport.width <= 820) await page.locator('.table-panel').scrollIntoViewIfNeeded();
     const geometry = await page.evaluate(() => {
       const stage = document.querySelector<HTMLElement>('.table-stage')?.getBoundingClientRect();
       const plates = Array.from(document.querySelectorAll<HTMLElement>('.draw-plate')).map((element) => ({

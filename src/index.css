@@ -632,7 +632,17 @@ a { color: inherit; }
 
 .checkin-action p { margin: 0 0 12px; color: var(--ink-soft); font-size: 14px; line-height: 1.6; }
 
-.rules-card__heading { display: flex; align-items: center; gap: 8px; color: var(--orange-dark); }
+.rules-card__heading { display: flex; min-height: 44px; align-items: center; gap: 8px; color: var(--orange-dark); cursor: pointer; list-style: none; }
+.rules-card__heading::-webkit-details-marker { display: none; }
+.rules-card__heading::marker { content: ''; }
+.rules-card__heading:focus-visible { outline: 2px solid var(--orange); outline-offset: 6px; border-radius: 5px; }
+.rules-card__heading h2 { flex: 1; }
+.rules-card__toggle { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 5px; font-size: 13px; font-weight: 700; }
+.rules-card__toggle svg { transition: transform .18s ease; }
+.rules-card__collapse-label, .rules-card[open] .rules-card__expand-label { display: none; }
+.rules-card[open] .rules-card__collapse-label { display: inline; }
+.rules-card[open] .rules-card__toggle svg { transform: rotate(180deg); }
+@media (prefers-reduced-motion: reduce) { .rules-card__toggle svg { transition: none; } }
 
 .rules-card__heading h2 { margin: 0; color: var(--ink); font-size: 20px; }
 
@@ -704,7 +714,7 @@ a { color: inherit; }
   .game-header__status { order: 3; width: 100%; justify-content: center; }
   .game-header__account { min-width: auto; margin-left: auto; }
   .game-main { width: min(100% - 28px, 680px); padding-top: 27px; }
-  .game-layout { grid-template-columns: minmax(0, 1fr); grid-template-areas: 'table' 'controls' 'groups' 'rules'; }
+  .game-layout { grid-template-columns: minmax(0, 1fr); grid-template-areas: 'rules' 'table' 'controls' 'groups'; }
   .game-sidebar { display: contents; }
   .host-controls, .participant-status { grid-area: controls; }
   .rules-card { grid-area: rules; }

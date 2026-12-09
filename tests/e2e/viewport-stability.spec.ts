@@ -191,7 +191,7 @@ test('mobile touch and visual-viewport changes keep the table stable', async ({ 
     const baseline = await readTableGeometry(page);
     const baselineViewport = await readViewport(page);
     expectNamesAndPanels(baseline, 'mobile baseline');
-    expect(baseline.mobilePanelOrder.slice(0, 4), 'mobile controls/results/rules order').toEqual(['table-panel', 'host-controls', 'groups-panel', 'rules-card']);
+    expect(baseline.mobilePanelOrder.slice(0, 4), 'mobile instructions/table/controls/results order').toEqual(['rules-card', 'table-panel', 'host-controls', 'groups-panel']);
     expectRingGeometry(baseline, 'mobile baseline');
 
     const viewportMeta = await page.locator('meta[name="viewport"]').getAttribute('content');
