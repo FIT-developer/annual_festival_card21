@@ -34,8 +34,8 @@ export function Landing({ mode, demoRequested, onOpenAuth }: LandingProps) {
       <main className="landing-main">
         <section className="hero-copy">
           <p className="hero-kicker"><span>尾牙圓桌分菜分組</span><span className="hero-kicker__dot" /><span>2026</span></p>
-          <h1>決戰 21 點<br /><em>× 黑馬逆襲</em></h1>
-          <p className="hero-lede">今晚不靠運氣，靠一桌好朋友。<br />轉動圓桌，讓每一道菜揭曉你的賽道。</p>
+          <h1><span>決戰 21 點</span><em>× 黑馬逆襲</em></h1>
+          <p className="hero-lede"><span>今晚不靠運氣，靠一桌好朋友。</span><span>轉動圓桌，讓每一道菜揭曉你的賽道。</span></p>
           <div className="hero-ornament" aria-hidden="true"><span /><i>✦</i><span /></div>
           {mode === 'unconfigured' && !demoRequested ? (
             <div className="setup-note">
