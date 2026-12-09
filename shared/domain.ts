@@ -39,6 +39,8 @@ export interface EventSnapshot {
     revealAt: number;
   };
   updatedAt: number;
+  /** Claimed atomically before creating a competition; prevents grouping reset races. */
+  competitionId?: string;
 }
 
 export interface Session {

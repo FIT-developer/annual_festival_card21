@@ -1,21 +1,55 @@
 import { checkedInCount, DRAW_DURATION_MS, DRAW_SLOTS, initialEvent, PARTICIPANTS, visiblePhase, type EventSnapshot, type GroupId, type ParticipantId, type Role, type Session } from '../../shared/domain';
+import { applyCompetitionCommand, createCompetition, normalizeCompetition, type Competition, type CompetitionCommand } from '../../shared/competition';
 import type { GameClient } from './game-client';
 
 const EVENT_KEY = 'festival:demo:event:v1';
 const SESSION_KEY = 'festival:demo:session:v1';
+const COMPETITION_KEY_PREFIX = 'festival:demo:competition:';
+const COMPETITION_KEY_SUFFIX = ':v1';
+const DEMO_MUTATION_LOCK = 'festival-demo-mutation';
+
+function competitionKey(drawId: string): string {
+  return `${COMPETITION_KEY_PREFIX}${drawId}${COMPETITION_KEY_SUFFIX}`;
+}
+
+function drawIdFromCompetitionKey(key: string | null): string | null {
+  if (!key || !key.startsWith(COMPETITION_KEY_PREFIX) || !key.endsWith(COMPETITION_KEY_SUFFIX)) return null;
+  const drawId = key.slice(COMPETITION_KEY_PREFIX.length, -COMPETITION_KEY_SUFFIX.length);
+  return /^[A-Za-z0-9_-]{1,100}$/.test(drawId) ? drawId : null;
+}
+
+function isCompetitionDrawId(value: string): boolean {
+  return /^[A-Za-z0-9_-]{1,100}$/.test(value);
+}
+
+type DemoChannelMessage =
+  | { type: 'event' }
+  | { type: 'competition'; drawId: string };
 
 /** Explicit, isolated local preview. It never authenticates or writes to Firebase. */
 export class DemoGameClient implements GameClient {
   readonly mode = 'demo' as const;
   private listeners = new Set<(event: EventSnapshot) => void>();
+  private competitionListeners = new Map<string, Set<(competition: Competition | null) => void>>();
   private channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('festival-demo');
   private timer?: ReturnType<typeof setTimeout>;
   private session: Session | null = null;
 
   constructor() {
     try { this.session = JSON.parse(sessionStorage.getItem(SESSION_KEY) || 'null') as Session | null; } catch { /* fresh demo session */ }
-    if (this.channel) this.channel.onmessage = () => this.deliver();
-    window.addEventListener('storage', (event) => { if (event.key === EVENT_KEY) this.deliver(); });
+    if (this.channel) {
+      this.channel.onmessage = (message: MessageEvent<DemoChannelMessage | 'updated'>) => {
+        if (message.data === 'updated' || message.data?.type === 'event') this.deliver();
+        else if (message.data?.type === 'competition') this.deliverCompetition(message.data.drawId);
+      };
+    }
+    window.addEventListener('storage', (event) => {
+      if (event.key === EVENT_KEY) this.deliver();
+      else {
+        const drawId = drawIdFromCompetitionKey(event.key);
+        if (drawId) this.deliverCompetition(drawId);
+      }
+    });
   }
 
   serverNow = () => Date.now();
@@ -31,9 +65,42 @@ export class DemoGameClient implements GameClient {
 
   private save(event: EventSnapshot) {
     localStorage.setItem(EVENT_KEY, JSON.stringify(event));
-    this.channel?.postMessage('updated');
+    this.channel?.postMessage({ type: 'event' } satisfies DemoChannelMessage);
     this.deliver();
     return event;
+  }
+
+  private readCompetition(drawId: string): Competition | null {
+    if (!isCompetitionDrawId(drawId)) return null;
+    try {
+      return normalizeCompetition(JSON.parse(localStorage.getItem(competitionKey(drawId)) || 'null'));
+    } catch {
+      return null;
+    }
+  }
+
+  private saveCompetition(competition: Competition): Competition {
+    if (new TextEncoder().encode(JSON.stringify(competition)).byteLength > 512 * 1024) throw new Error('競賽紀錄已達容量上限，請保留現有戰績並聯絡管理者。');
+    localStorage.setItem(competitionKey(competition.drawId), JSON.stringify(competition));
+    this.channel?.postMessage({ type: 'competition', drawId: competition.drawId } satisfies DemoChannelMessage);
+    this.deliverCompetition(competition.drawId);
+    return competition;
+  }
+
+  private deliverCompetition(drawId: string) {
+    const listeners = this.competitionListeners.get(drawId);
+    if (!listeners?.size) return;
+    const competition = this.readCompetition(drawId);
+    for (const listener of listeners) listener(competition);
+  }
+
+  private async withMutationLock<T>(task: () => T | Promise<T>): Promise<T> {
+    const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
+    if (locks) return await locks.request(DEMO_MUTATION_LOCK, () => Promise.resolve(task()));
+    // The fallback intentionally performs the read/modify/write synchronously
+    // until the first await.  It keeps the single-tab demo deterministic on
+    // browsers without Web Locks; Firebase/Worker remains authoritative live.
+    try { return Promise.resolve(task()); } catch (error) { return Promise.reject(error); }
   }
 
   private deliver() {
@@ -61,48 +128,126 @@ export class DemoGameClient implements GameClient {
     return () => { this.listeners.delete(onSnapshot); if (!this.listeners.size) clearTimeout(this.timer); };
   }
 
-  async checkIn() {
-    if (this.session?.role !== 'participant' || !this.session.participantId) throw new Error('請先以參賽者身份登入。');
-    const event = this.read();
-    if (!event.draw && !event.checkedIn[this.session.participantId]) {
-      event.checkedIn[this.session.participantId] = { checkedInAt: Date.now() };
-      event.updatedAt = Date.now();
-      event.phase = checkedInCount(event) === 9 ? 'READY' : 'WAITING';
-      return this.save(event);
+  watchCompetition(drawId: string, onSnapshot: (competition: Competition | null) => void, onError?: (error: Error) => void) {
+    if (!isCompetitionDrawId(drawId)) {
+      onSnapshot(null);
+      onError?.(new Error('分組識別碼格式不正確。'));
+      return () => {};
     }
-    return event;
+    let listeners = this.competitionListeners.get(drawId);
+    if (!listeners) {
+      listeners = new Set();
+      this.competitionListeners.set(drawId, listeners);
+    }
+    listeners.add(onSnapshot);
+    this.deliverCompetition(drawId);
+    return () => {
+      const current = this.competitionListeners.get(drawId);
+      current?.delete(onSnapshot);
+      if (current && current.size === 0) this.competitionListeners.delete(drawId);
+    };
+  }
+
+  async checkIn() {
+    return this.withMutationLock(() => {
+      if (this.session?.role !== 'participant' || !this.session.participantId) throw new Error('請先以參賽者身份登入。');
+      const event = this.read();
+      if (!event.draw && !event.checkedIn[this.session.participantId]) {
+        event.checkedIn[this.session.participantId] = { checkedInAt: Date.now() };
+        event.updatedAt = Date.now();
+        event.phase = checkedInCount(event) === 9 ? 'READY' : 'WAITING';
+        return this.save(event);
+      }
+      return event;
+    });
   }
 
   async fillDemoSeats() {
-    this.requireHost();
-    const event = this.read();
-    if (event.draw) throw new Error('請先重設這次示範。');
-    for (const p of PARTICIPANTS) event.checkedIn[p.id] = { checkedInAt: Date.now() };
-    event.phase = 'READY'; event.updatedAt = Date.now(); this.save(event);
+    await this.withMutationLock(() => {
+      this.requireHost();
+      const event = this.read();
+      if (event.draw) throw new Error('請先重設這次示範。');
+      for (const p of PARTICIPANTS) event.checkedIn[p.id] = { checkedInAt: Date.now() };
+      event.phase = 'READY'; event.updatedAt = Date.now(); this.save(event);
+    });
   }
 
   async draw() {
-    this.requireHost();
-    const event = this.read();
-    if (event.draw) return event;
-    if (checkedInCount(event) !== 9) throw new Error('等九位夥伴全部入座，就可以開始分菜。');
-    const slots = [...DRAW_SLOTS];
-    for (let i = slots.length - 1; i > 0; i--) {
-      const limit = Math.floor(0x100000000 / (i + 1)) * (i + 1);
-      let random: number;
-      do { random = crypto.getRandomValues(new Uint32Array(1))[0]; } while (random >= limit);
-      const j = random % (i + 1); [slots[i], slots[j]] = [slots[j], slots[i]];
-    }
-    const assignments = Object.fromEntries(PARTICIPANTS.map((p, i) => [p.id, slots[i]])) as Record<ParticipantId, GroupId>;
-    const startedAt = Date.now() + 1200;
-    event.draw = { id: crypto.randomUUID(), assignments, startedAt, revealAt: startedAt + DRAW_DURATION_MS };
-    event.phase = 'DRAWING'; event.updatedAt = Date.now();
-    return this.save(event);
+    return this.withMutationLock(() => {
+      this.requireHost();
+      const event = this.read();
+      if (event.draw) return event;
+      if (checkedInCount(event) !== 9) throw new Error('等九位夥伴全部入座，就可以開始分菜。');
+      const slots = [...DRAW_SLOTS];
+      for (let i = slots.length - 1; i > 0; i--) {
+        const limit = Math.floor(0x100000000 / (i + 1)) * (i + 1);
+        let random: number;
+        do { random = crypto.getRandomValues(new Uint32Array(1))[0]; } while (random >= limit);
+        const j = random % (i + 1); [slots[i], slots[j]] = [slots[j], slots[i]];
+      }
+      const assignments = Object.fromEntries(PARTICIPANTS.map((p, i) => [p.id, slots[i]])) as Record<ParticipantId, GroupId>;
+      const startedAt = Date.now() + 1200;
+      event.draw = { id: crypto.randomUUID(), assignments, startedAt, revealAt: startedAt + DRAW_DURATION_MS };
+      event.phase = 'DRAWING'; event.updatedAt = Date.now();
+      return this.save(event);
+    });
   }
 
   async reset() {
-    this.requireHost(); const old = this.read(); const event = initialEvent(); event.round = old.round + 1;
-    return this.save(event);
+    return this.withMutationLock(() => {
+      this.requireHost();
+      const old = this.read();
+      if (old.competitionId) throw new Error('競賽已建立，不能使用分菜重置清除分組。戰績與分組已鎖定。');
+      const event = initialEvent(); event.round = old.round + 1;
+      return this.save(event);
+    });
+  }
+
+  async startCompetition(event: EventSnapshot): Promise<Competition> {
+    return this.withMutationLock(() => {
+      this.requireHost();
+      const requestedDrawId = event.draw?.id;
+      if (!requestedDrawId || !isCompetitionDrawId(requestedDrawId)) throw new Error('目前沒有可開始的分組。');
+      const current = this.read();
+      if (!current.draw || current.draw.id !== requestedDrawId || current.round !== event.round) {
+        throw new Error('分組輪次已變更，請重新整理。');
+      }
+      if (visiblePhase(current, Date.now()) !== 'REVEALED') throw new Error('分菜揭曉後才能開始競賽。');
+      if (current.competitionId && current.competitionId !== requestedDrawId) throw new Error('競賽已綁定其他分組。');
+
+      // Claim the event before creating the separate per-draw record.  A
+      // missing competition after this claim is safe to repair on retry, while
+      // reset is prevented from clearing the draw in the meantime.
+      let claimed = current;
+      if (!claimed.competitionId) {
+        claimed = { ...claimed, phase: 'REVEALED', competitionId: requestedDrawId, updatedAt: Date.now() };
+        this.save(claimed);
+      }
+      const existing = this.readCompetition(requestedDrawId);
+      if (existing) return existing;
+      if (localStorage.getItem(competitionKey(requestedDrawId)) !== null) throw new Error('示範競賽紀錄格式需要檢查，已保留原資料。');
+      return this.saveCompetition(createCompetition(claimed, Date.now()));
+    });
+  }
+
+  async competitionCommand(competition: Competition, command: CompetitionCommand): Promise<Competition> {
+    return this.withMutationLock(() => {
+      this.requireHost();
+      if (!isCompetitionDrawId(competition.drawId)) throw new Error('分組識別碼格式不正確。');
+      const event = this.read();
+      if (!event.draw || event.draw.id !== competition.drawId || event.round !== competition.eventRound || event.competitionId !== competition.drawId) {
+        throw new Error('分組輪次已變更，請重新整理。');
+      }
+      const current = this.readCompetition(competition.drawId);
+      if (!current) throw new Error('請先建立本輪競賽。');
+      if (competition.version !== current.version && command.type !== 'submit-round') throw new Error('競賽資料已更新，請確認最新內容後再提交。');
+      const candidate = applyCompetitionCommand(current, command, Date.now());
+      // Match Worker idempotency: a retry of an already-applied command does
+      // not create another version, while a stale different command conflicts.
+      if (candidate.version === current.version) return current;
+      if (competition.version !== current.version) throw new Error('競賽資料已更新，請確認最新內容後再提交。');
+      return this.saveCompetition(candidate);
+    });
   }
 
   private requireHost() { if (this.session?.role !== 'host') throw new Error('這個操作需要主持人身份。'); }

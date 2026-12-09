@@ -1,8 +1,10 @@
+import type { ReactNode } from 'react';
 import { Play, RotateCcw, ShieldCheck, UsersRound } from 'lucide-react';
 import type { EventSnapshot, Phase } from '../../shared/domain';
 import { checkedInCount } from '../../shared/domain';
 
 interface HostControlsProps {
+  competitionNavigation?: ReactNode;
   event: EventSnapshot;
   phase: Phase;
   busy?: boolean;
@@ -11,7 +13,7 @@ interface HostControlsProps {
   onReset: () => void;
 }
 
-export function HostControls({ event, phase, busy = false, onDraw, onFillDemoSeats, onReset }: HostControlsProps) {
+export function HostControls({ competitionNavigation, event, phase, busy = false, onDraw, onFillDemoSeats, onReset }: HostControlsProps) {
   const count = checkedInCount(event);
   const allReady = count === 9;
   const isDrawing = phase === 'DRAWING';
@@ -23,6 +25,7 @@ export function HostControls({ event, phase, busy = false, onDraw, onFillDemoSea
         <div className="host-controls__badge"><ShieldCheck size={17} /></div>
         <div><p className="section-eyebrow">HOST DESK</p><h2>主持控制台</h2></div>
       </div>
+      {competitionNavigation}
       <div className="checkin-meter">
         <div className="checkin-meter__copy"><span><UsersRound size={16} /> 報到進度</span><b>{count}<small>/ 9</small></b></div>
         <div className="checkin-meter__track"><span style={{ width: `${(count / 9) * 100}%` }} /></div>
@@ -38,10 +41,10 @@ export function HostControls({ event, phase, busy = false, onDraw, onFillDemoSea
         </button>
       ) : null}
       <div className="host-controls__divider" />
-      <button className="button button--ghost button--full host-controls__reset" disabled={busy || isDrawing} onClick={onReset} type="button">
+      <button className="button button--ghost button--full host-controls__reset" disabled={busy || isDrawing || Boolean(event.competitionId)} onClick={onReset} type="button">
         <RotateCcw size={16} /> 重置本輪
       </button>
-      <p className="host-controls__hint">重置會清除本輪分組，需再次確認才會執行。</p>
+      <p className="host-controls__hint">{event.competitionId ? '競賽已建立，分組與戰績已鎖定，不能重置分菜。' : '重置會清除本輪分組，需再次確認才會執行。'}</p>
     </aside>
   );
 }

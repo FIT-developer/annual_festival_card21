@@ -2,6 +2,7 @@ import { initializeApp } from 'firebase/app';
 import { browserLocalPersistence, getAuth, onAuthStateChanged, setPersistence, signInWithCustomToken, signOut } from 'firebase/auth';
 import { getDatabase, onValue, ref } from 'firebase/database';
 import { checkedInCount, initialEvent, isParticipantId, PARTICIPANTS, type EventSnapshot, type ParticipantId, type Role, type Session } from '../../shared/domain';
+import { normalizeCompetition, type Competition, type CompetitionCommand } from '../../shared/competition';
 import type { GameClient } from './game-client';
 import { DemoGameClient } from './demo';
 import { acceptsSnapshot } from './event-order';
@@ -21,9 +22,12 @@ class UnconfiguredClient implements GameClient {
   login = async (): Promise<Session> => { throw new Error('活動尚未開放，請聯絡主持人。'); };
   logout = async () => {};
   watchEvent(onSnapshot: (event: EventSnapshot) => void) { onSnapshot(initialEvent()); return () => {}; }
+  watchCompetition(_drawId: string, onSnapshot: (competition: Competition | null) => void) { onSnapshot(null); return () => {}; }
   draw = async (): Promise<EventSnapshot> => { throw new Error('活動尚未開放。'); };
   checkIn = this.draw;
   reset = this.draw;
+  startCompetition = async (_event: EventSnapshot): Promise<Competition> => { throw new Error('活動尚未開放。'); };
+  competitionCommand = async (_competition: Competition, _command: CompetitionCommand): Promise<Competition> => { throw new Error('活動尚未開放。'); };
   serverNow = () => Date.now();
 }
 
@@ -126,6 +130,76 @@ class FirebaseGameClient implements GameClient {
     return () => { closed = true; generation++; stopAuth(); stopData(); stopClock(); clearTimeout(revealTimer); };
   }
 
+  watchCompetition(
+    drawId: string,
+    onSnapshot: (competition: Competition | null) => void,
+    onError?: (error: Error) => void,
+  ): () => void {
+    let stopData = () => {};
+    let closed = false;
+    let generation = 0;
+    let current: Competition | null = null;
+
+    if (!isCompetitionDrawId(drawId)) {
+      onSnapshot(null);
+      onError?.(new Error('分組識別碼格式不正確。'));
+      return () => { closed = true; generation++; };
+    }
+
+    const deliver = (incoming: Competition | null, authGeneration: number, allowMissing = true) => {
+      if (closed || authGeneration !== generation) return;
+      if (incoming && (incoming.drawId !== drawId || !isCompetitionDrawId(incoming.drawId))) return;
+      // A late status response with no node must not erase a newer realtime
+      // snapshot.  A realtime null is still allowed to clear the subscription.
+      if (!incoming && !allowMissing && current) return;
+      if (incoming && current && incoming.version < current.version) return;
+      current = incoming;
+      onSnapshot(incoming);
+    };
+
+    const stopAuth = onAuthStateChanged(this.auth, (user) => {
+      const authGeneration = ++generation;
+      stopData();
+      if (closed) return;
+      current = null;
+      if (!user) {
+        onSnapshot(null);
+        return;
+      }
+
+      const userUid = user.uid;
+      stopData = onValue(
+        ref(this.database, `competitions/${drawId}`),
+        (snap) => {
+          if (authGeneration !== generation || this.auth.currentUser?.uid !== userUid) return;
+          deliver(normalizeCompetition(snap.val()), authGeneration);
+        },
+        (error) => {
+          if (closed || authGeneration !== generation || this.auth.currentUser?.uid !== userUid) return;
+          onError?.(new Error(('code' in error && error.code === 'PERMISSION_DENIED') ? '登入已失效，請重新登入。' : '競賽同步中斷，正在等待重新連線。'));
+        },
+      );
+
+      // Realtime Database is the live source.  The status request covers the
+      // initial permission/cache gap and also lets the Worker finalize a
+      // response that arrived before the listener was attached.
+      void this.request<{ competition: unknown }>(`/api/competition/status?drawId=${encodeURIComponent(drawId)}`).then((response) => {
+        if (closed || authGeneration !== generation || this.auth.currentUser?.uid !== userUid) return;
+        deliver(normalizeCompetition(response.competition), authGeneration, false);
+      }).catch((error: unknown) => {
+        if (closed || authGeneration !== generation || this.auth.currentUser?.uid !== userUid) return;
+        onError?.(error instanceof Error ? error : new Error('競賽資料暫時無法取得，請稍後再試。'));
+      });
+    });
+
+    return () => {
+      closed = true;
+      generation++;
+      stopAuth();
+      stopData();
+    };
+  }
+
   async draw() {
     const data = await this.request<{ event: EventSnapshot }>('/api/event/draw', {});
     const event = normalizeEvent(data.event);
@@ -146,6 +220,39 @@ class FirebaseGameClient implements GameClient {
     if (acceptsSnapshot(this.currentEvent, event)) this.currentEvent = event;
     return this.currentEvent;
   }
+
+  async startCompetition(event: EventSnapshot): Promise<Competition> {
+    const drawId = event.draw?.id;
+    if (!drawId || !isCompetitionDrawId(drawId)) throw new Error('目前沒有可開始的分組。');
+    const data = await this.request<{ competition: unknown }>('/api/competition/start', {
+      drawId,
+      expectedRound: event.round,
+    });
+    const competition = normalizeCompetition(data.competition);
+    if (!competition || competition.drawId !== drawId || competition.eventRound !== event.round) {
+      throw new Error('競賽資料格式無效，請重新整理後再試。');
+    }
+    return competition;
+  }
+
+  async competitionCommand(competition: Competition, command: CompetitionCommand): Promise<Competition> {
+    if (!isCompetitionDrawId(competition.drawId)) throw new Error('分組識別碼格式不正確。');
+    const data = await this.request<{ competition: unknown }>('/api/competition/command', {
+      drawId: competition.drawId,
+      expectedRound: competition.eventRound,
+      expectedVersion: competition.version,
+      command,
+    });
+    const next = normalizeCompetition(data.competition);
+    if (!next || next.drawId !== competition.drawId || next.eventRound !== competition.eventRound) {
+      throw new Error('競賽資料格式無效，請重新整理後再試。');
+    }
+    return next;
+  }
+}
+
+function isCompetitionDrawId(value: string): boolean {
+  return /^[A-Za-z0-9_-]{1,100}$/.test(value);
 }
 
 export function normalizeEvent(raw: unknown): EventSnapshot {

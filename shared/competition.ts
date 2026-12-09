@@ -1,0 +1,1628 @@
+import {
+  GROUPS,
+  PARTICIPANTS,
+  type EventSnapshot,
+  type GroupId,
+  type ParticipantId,
+  validateAssignments,
+} from './domain';
+
+/** The four fixed preliminary groups.  The order is part of the game rules. */
+export const PRELIMINARY_GROUPS = ['bear', 'carp', 'plum', 'bubble_tea'] as const;
+export const MAX_COMPETITION_BYTES = 512 * 1024;
+export const MAX_ROUNDS_PER_MATCH = 256;
+export const MAX_MATCHES = 64;
+
+export type CompetitionStatus =
+  | 'NOT_STARTED'
+  | 'PRELIMINARY'
+  | 'TIEBREAK'
+  | 'HORSE_DRAW'
+  | 'HORSE_BATTLE'
+  | 'FINALIZED'
+  | 'AWARDS';
+
+export type MatchType = 'preliminary' | 'tiebreak' | 'horse';
+export type MatchStatus = 'PENDING' | 'ACTIVE' | 'COMPLETED';
+
+/** Readable suit names plus unicode aliases accepted at the runtime boundary. */
+export type Suit = 'clubs' | 'diamonds' | 'hearts' | 'spades' | '♣' | '♦' | '♥' | '♠';
+
+export type CardRank = 'A' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' | '10' | 'J' | 'Q' | 'K';
+
+export interface Card {
+  rank: CardRank | number;
+  suit: Suit;
+  /** Optional metadata is accepted for clients that label the two card slots. */
+  use?: 'point' | 'suit';
+}
+
+export type CardPair = [Card, Card];
+/** Input can be a plain array at the untrusted JSON boundary; runtime validation requires four. */
+export type FourCards = readonly Card[] | readonly (readonly Card[])[];
+
+export interface ScoreResult {
+  cards: [CardPair, CardPair];
+  pointValues: [number, number];
+  points: [number, number];
+  suitValues: [number, number];
+  pointWinner: 0 | 1 | null;
+  winner: 0 | 1 | null;
+  pointDifference: number;
+  basePoints: number;
+  multiplier: 0.5 | 1 | 2;
+  roundScores: [number, number];
+  scores: [number, number];
+}
+
+export interface MatchRound {
+  id: string;
+  roundNumber: number;
+  cards: [CardPair, CardPair];
+  pointValues: [number, number];
+  points: [number, number];
+  suitValues: [number, number];
+  pointWinner: 0 | 1 | null;
+  pointDifference: number;
+  basePoints: number;
+  multiplier: 0.5 | 1 | 2;
+  scores: [number, number];
+  roundScores: [number, number];
+  totals: [number, number];
+  shuffleNumber: number;
+  requestId?: string;
+  submittedAt: number;
+  correctedAt?: number;
+  correctionReason?: string;
+}
+
+export interface ShuffleEvent {
+  type: 'shuffle';
+  at: number;
+  number: number;
+  reason: 'match-start' | 'remaining-under-four';
+  usedBefore: number;
+}
+
+export interface Match {
+  id: string;
+  sequence: number;
+  type: MatchType;
+  groupId?: GroupId;
+  players: [ParticipantId, ParticipantId];
+  status: MatchStatus;
+  /** Last recorded round number. The next legal round is currentRound + 1. */
+  currentRound: number;
+  nextRound: number;
+  rounds: Record<string, MatchRound>;
+  /** Both totals are persisted, including the total of the losing player. */
+  totals: [number, number];
+  scores: [number, number];
+  winner: ParticipantId | null;
+  loser: ParticipantId | null;
+  usedCards: string[];
+  shuffleNumber: number;
+  shuffleEvents: ShuffleEvent[];
+  /** requestId -> canonical card payload, for semantic idempotency checks. */
+  requestLog: Record<string, string>;
+  completedAt?: number;
+  tiebreakScore?: number;
+}
+
+export interface HorseChallenge {
+  horseId: ParticipantId;
+  rank: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
+  targetId: ParticipantId;
+  matchId: string;
+  result: 'success' | 'failure' | null;
+  winnerId: ParticipantId | null;
+  success: boolean | null;
+  drawnAt: number;
+  completedAt?: number;
+}
+
+export interface Award {
+  rank: number;
+  name: string;
+  amount: number | null;
+  description: string;
+  participantId: ParticipantId;
+}
+
+export interface CorrectionAudit {
+  type: 'correction';
+  at: number;
+  matchId: string;
+  roundNumber: number;
+  reason: string;
+  old: MatchRound;
+  new: MatchRound;
+}
+
+export interface ActionAudit {
+  type: 'ranking-confirmed' | 'horse-draw' | 'finalized' | 'awards';
+  at: number;
+  order?: ParticipantId[];
+  rank?: number;
+  targetId?: ParticipantId;
+  finalRanking?: ParticipantId[];
+  awards?: Award[];
+}
+
+export type CompetitionAudit = CorrectionAudit | ActionAudit;
+
+export interface RankingEntry {
+  participantId: ParticipantId;
+  score: number;
+  groupId: GroupId;
+  rank: number;
+  tied: boolean;
+  requiresTiebreak: boolean;
+}
+
+export interface Competition {
+  id: string;
+  eventId: string;
+  drawId: string;
+  eventRound: number;
+  createdAt: number;
+  updatedAt: number;
+  version: number;
+  status: CompetitionStatus;
+  assignments: Record<ParticipantId, GroupId>;
+  horseId: ParticipantId;
+  matches: Record<string, Match>;
+  activeMatchId: string | null;
+  preliminaryOrder: GroupId[];
+  ranking: ParticipantId[] | null;
+  horseChallenge: HorseChallenge | null;
+  finalRanking: ParticipantId[] | null;
+  awards?: Award[];
+  audit: CompetitionAudit[];
+}
+
+export interface StartNextCommand {
+  type: 'start-next';
+}
+export interface SubmitRoundCommand {
+  type: 'submit-round';
+  matchId: string;
+  roundNumber: number;
+  cards: FourCards;
+  requestId: string;
+}
+export interface CorrectRoundCommand {
+  type: 'correct-round';
+  matchId: string;
+  roundNumber: number;
+  cards: FourCards;
+  reason: string;
+}
+export interface ReshuffleCommand {
+  type: 'reshuffle';
+  matchId: string;
+}
+export interface CreateTiebreakCommand {
+  type: 'create-tiebreak';
+  players: [ParticipantId, ParticipantId];
+}
+export interface ConfirmRankingCommand {
+  type: 'confirm-ranking';
+  order: ParticipantId[];
+}
+export interface HorseDrawCommand {
+  type: 'horse-draw';
+  rank: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
+}
+export interface FinalizeCommand {
+  type: 'finalize';
+}
+export interface AwardsCommand {
+  type: 'awards';
+}
+
+export type CompetitionCommand =
+  | StartNextCommand
+  | SubmitRoundCommand
+  | CorrectRoundCommand
+  | ReshuffleCommand
+  | CreateTiebreakCommand
+  | ConfirmRankingCommand
+  | HorseDrawCommand
+  | FinalizeCommand
+  | AwardsCommand;
+
+export type CompetitionErrorCode =
+  | 'INVALID_COMMAND'
+  | 'UNKNOWN_COMMAND'
+  | 'DRAW_REQUIRED'
+  | 'INVALID_ASSIGNMENTS'
+  | 'INVALID_STATE'
+  | 'MATCH_NOT_FOUND'
+  | 'MATCH_ACTIVE'
+  | 'NO_ACTIVE_MATCH'
+  | 'ROUND_CONFLICT'
+  | 'DUPLICATE_REQUEST'
+  | 'DUPLICATE_REQUEST_CONFLICT'
+  | 'INVALID_ROUND'
+  | 'INVALID_CARDS'
+  | 'CARD_ALREADY_USED'
+  | 'RESHUFFLE_NOT_ALLOWED'
+  | 'RESHUFFLE_REQUIRED'
+  | 'MATCH_COMPLETE'
+  | 'MATCH_ROUND_LIMIT'
+  | 'PREMATURE_END'
+  | 'DOWNSTREAM_EXISTS'
+  | 'MAX_MATCHES'
+  | 'NOT_TIED'
+  | 'TIEBREAK_REQUIRED'
+  | 'TIEBREAK_CONFLICT'
+  | 'RANKING_INVALID'
+  | 'HORSE_DRAW_INVALID'
+  | 'HORSE_ALREADY_DRAWN'
+  | 'HORSE_BATTLE_INCOMPLETE'
+  | 'FINAL_RANKING_INVALID'
+  | 'AWARDS_ALREADY_ISSUED'
+  | 'DOCUMENT_TOO_LARGE';
+
+export class CompetitionError extends Error {
+  readonly code: CompetitionErrorCode;
+  constructor(code: CompetitionErrorCode, message: string) {
+    super(message);
+    this.name = 'CompetitionError';
+    this.code = code;
+  }
+}
+
+const SUIT_VALUE: Record<'clubs' | 'diamonds' | 'hearts' | 'spades', number> = {
+  clubs: 1,
+  diamonds: 2,
+  hearts: 3,
+  spades: 4,
+};
+
+const RANK_VALUE: Record<CardRank, number> = {
+  A: 1,
+  '2': 2,
+  '3': 3,
+  '4': 4,
+  '5': 5,
+  '6': 6,
+  '7': 7,
+  '8': 8,
+  '9': 9,
+  '10': 10,
+  J: 11,
+  Q: 12,
+  K: 13,
+};
+
+const SUIT_ALIASES: Record<string, 'clubs' | 'diamonds' | 'hearts' | 'spades'> = {
+  clubs: 'clubs',
+  club: 'clubs',
+  c: 'clubs',
+  '♣': 'clubs',
+  梅花: 'clubs',
+  diamonds: 'diamonds',
+  diamond: 'diamonds',
+  d: 'diamonds',
+  '♦': 'diamonds',
+  方塊: 'diamonds',
+  hearts: 'hearts',
+  heart: 'hearts',
+  h: 'hearts',
+  '♥': 'hearts',
+  紅心: 'hearts',
+  spades: 'spades',
+  spade: 'spades',
+  s: 'spades',
+  '♠': 'spades',
+  黑桃: 'spades',
+};
+
+function fail(code: CompetitionErrorCode, message: string): never {
+  throw new CompetitionError(code, message);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+function participant(value: unknown): value is ParticipantId {
+  return PARTICIPANTS.some((entry) => entry.id === value);
+}
+
+function normalizeSuit(value: unknown): 'clubs' | 'diamonds' | 'hearts' | 'spades' {
+  if (typeof value !== 'string') fail('INVALID_CARDS', '每張牌都必須有有效花色。');
+  const lower = value.toLowerCase();
+  const suit = Object.hasOwn(SUIT_ALIASES, lower)
+    ? SUIT_ALIASES[lower]
+    : Object.hasOwn(SUIT_ALIASES, value)
+      ? SUIT_ALIASES[value]
+      : undefined;
+  if (suit !== 'clubs' && suit !== 'diamonds' && suit !== 'hearts' && suit !== 'spades')
+    fail('INVALID_CARDS', `未知花色：${value}。`);
+  return suit;
+}
+
+function normalizeRank(value: unknown): CardRank {
+  const rankOrder: CardRank[] = ['A', '2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K'];
+  if (typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 13)
+    return rankOrder[value - 1];
+  if (typeof value !== 'string') fail('INVALID_CARDS', '每張牌都必須有有效點數。');
+  const rank = value.toUpperCase();
+  if (!Object.hasOwn(RANK_VALUE, rank)) fail('INVALID_CARDS', `未知點數：${value}。`);
+  return rank as CardRank;
+}
+
+function normalizeCard(value: unknown): Card {
+  if (!isRecord(value)) fail('INVALID_CARDS', '牌面格式錯誤。');
+  const use = value.use;
+  if (use !== undefined && use !== 'point' && use !== 'suit')
+    fail('INVALID_CARDS', '牌的用途格式錯誤。');
+  return {
+    rank: normalizeRank(value.rank),
+    suit: normalizeSuit(value.suit),
+    ...(use ? { use } : {}),
+  };
+}
+
+function cardKey(card: Card): string {
+  return `${normalizeRank(card.rank)}:${normalizeSuit(card.suit)}`;
+}
+
+function cardPair(value: unknown): CardPair {
+  if (!Array.isArray(value) || value.length !== 2) fail('INVALID_CARDS', '每位玩家必須有兩張牌。');
+  return [normalizeCard(value[0]), normalizeCard(value[1])];
+}
+
+/** Convert either [[p0,p0s],[p1,p1s]] or [p0,p0s,p1,p1s] to pair slots. */
+export function normalizeCards(value: unknown): [CardPair, CardPair] {
+  if (!Array.isArray(value)) fail('INVALID_CARDS', '每回合必須輸入四張牌。');
+  if (value.length === 2 && value.every((entry) => Array.isArray(entry)))
+    return [cardPair(value[0]), cardPair(value[1])];
+  if (value.length === 4) return [cardPair([value[0], value[1]]), cardPair([value[2], value[3]])];
+  fail('INVALID_CARDS', '每回合必須以兩組各兩張牌輸入。');
+}
+
+function validateSlotUses(cards: [CardPair, CardPair]): void {
+  for (const pair of cards) {
+    if (pair[0].use === 'suit' || pair[1].use === 'point')
+      fail('INVALID_CARDS', '每位玩家的第一張牌必須是點數牌、第二張牌必須是花色牌。');
+  }
+}
+
+function validateDistinctCards(cards: [CardPair, CardPair]): void {
+  const keys = cards.flat().map(cardKey);
+  if (new Set(keys).size !== 4) fail('INVALID_CARDS', '同一回合的四張牌必須是四張不同實體牌。');
+}
+
+function pointCard(pair: CardPair): Card {
+  return pair.find((card) => card.use === 'point') ?? pair[0];
+}
+function suitCard(pair: CardPair): Card {
+  return pair.find((card) => card.use === 'suit') ?? pair[1];
+}
+function rankValue(value: CardRank | number): number {
+  return RANK_VALUE[normalizeRank(value)];
+}
+
+/** Purely score one four-card round. No participant state is read or changed. */
+export function scoreCards(value: FourCards | unknown): ScoreResult {
+  const cards = normalizeCards(value);
+  validateSlotUses(cards);
+  validateDistinctCards(cards);
+  const pointValues: [number, number] = [
+    rankValue(pointCard(cards[0]).rank),
+    rankValue(pointCard(cards[1]).rank),
+  ];
+  const suitValues: [number, number] = [
+    SUIT_VALUE[normalizeSuit(suitCard(cards[0]).suit)],
+    SUIT_VALUE[normalizeSuit(suitCard(cards[1]).suit)],
+  ];
+  const pointWinner: 0 | 1 | null =
+    pointValues[0] === pointValues[1] ? null : pointValues[0] > pointValues[1] ? 0 : 1;
+  const pointDifference = Math.abs(pointValues[0] - pointValues[1]);
+  let multiplier: 0.5 | 1 | 2 = 1;
+  if (pointWinner !== null) {
+    const comparison = suitValues[pointWinner] - suitValues[1 - pointWinner];
+    multiplier = comparison > 0 ? 2 : comparison < 0 ? 0.5 : 1;
+  }
+  const winningScore = pointWinner === null ? 0 : Math.floor(pointDifference * multiplier);
+  const roundScores: [number, number] =
+    pointWinner === null ? [0, 0] : pointWinner === 0 ? [winningScore, 0] : [0, winningScore];
+  return {
+    cards,
+    pointValues,
+    points: [...pointValues] as [number, number],
+    suitValues,
+    pointWinner,
+    winner: pointWinner,
+    pointDifference,
+    basePoints: pointDifference,
+    multiplier,
+    roundScores,
+    scores: [...roundScores] as [number, number],
+  };
+}
+
+function clone<T>(value: T): T {
+  return structuredClone(value);
+}
+function nowValue(now: number | undefined): number {
+  return now ?? Date.now();
+}
+function emptyTotals(): [number, number] {
+  return [0, 0];
+}
+function canonicalCardPayload(cards: [CardPair, CardPair]): string {
+  return JSON.stringify(
+    cards.map((pair) =>
+      pair.map((card) => ({ rank: normalizeRank(card.rank), suit: normalizeSuit(card.suit) })),
+    ),
+  );
+}
+
+function requestPayload(roundNumber: number, cards: [CardPair, CardPair]): string {
+  return JSON.stringify({ roundNumber, cards: canonicalCardPayload(cards) });
+}
+
+function decodeRequestPayload(value: string): { roundNumber: number | null; cards: string } {
+  try {
+    const parsed = JSON.parse(value) as { roundNumber?: unknown; cards?: unknown };
+    if (typeof parsed.cards === 'string')
+      return {
+        roundNumber: Number.isInteger(parsed.roundNumber) ? (parsed.roundNumber as number) : null,
+        cards: parsed.cards,
+      };
+  } catch {
+    /* Legacy documents stored only the cards payload. */
+  }
+  return { roundNumber: null, cards: value };
+}
+function matchIdForGroup(group: GroupId): string {
+  return `preliminary:${group}`;
+}
+
+function makeShuffleEvent(
+  number: number,
+  at: number,
+  reason: ShuffleEvent['reason'],
+  usedBefore: number,
+): ShuffleEvent {
+  return { type: 'shuffle', at, number, reason, usedBefore };
+}
+
+function makeMatch(
+  id: string,
+  type: MatchType,
+  players: [ParticipantId, ParticipantId],
+  at: number,
+  groupId?: GroupId,
+  tiebreakScore?: number,
+  sequence = 0,
+): Match {
+  return {
+    id,
+    sequence,
+    type,
+    ...(groupId ? { groupId } : {}),
+    players,
+    status: 'ACTIVE',
+    currentRound: 0,
+    nextRound: 1,
+    rounds: {},
+    totals: emptyTotals(),
+    scores: emptyTotals(),
+    winner: null,
+    loser: null,
+    usedCards: [],
+    shuffleNumber: 0,
+    shuffleEvents: [makeShuffleEvent(0, at, 'match-start', 0)],
+    requestLog: {},
+    ...(tiebreakScore === undefined ? {} : { tiebreakScore }),
+  };
+}
+
+function bytes(value: unknown): number {
+  return new TextEncoder().encode(JSON.stringify(value)).byteLength;
+}
+
+function assertBounds(competition: Competition): void {
+  const matches = Object.values(competition.matches ?? {});
+  if (matches.length > MAX_MATCHES)
+    fail('MAX_MATCHES', `單一競賽最多只能有 ${MAX_MATCHES} 場比賽。`);
+  for (const match of matches) {
+    if (Object.keys(match.rounds ?? {}).length > MAX_ROUNDS_PER_MATCH)
+      fail('MATCH_ROUND_LIMIT', `比賽 ${match.id} 最多只能有 ${MAX_ROUNDS_PER_MATCH} 回合。`);
+  }
+  if (bytes(competition) > MAX_COMPETITION_BYTES)
+    fail('DOCUMENT_TOO_LARGE', `競賽資料不可超過 ${MAX_COMPETITION_BYTES} bytes。`);
+}
+
+function bump(competition: Competition): Competition {
+  competition.version += 1;
+  assertBounds(competition);
+  return competition;
+}
+
+function findMatch(competition: Competition, matchId: string): Match {
+  const match = competition.matches[matchId];
+  if (!match) fail('MATCH_NOT_FOUND', `找不到比賽 ${matchId}。`);
+  return match;
+}
+
+function prelimMatches(competition: Competition): Match[] {
+  return PRELIMINARY_GROUPS.map((group) => competition.matches[matchIdForGroup(group)]).filter(
+    Boolean,
+  );
+}
+
+function completedPrelimMatches(competition: Competition): Match[] {
+  return prelimMatches(competition).filter((match) => match.status === 'COMPLETED');
+}
+
+function allPrelimComplete(competition: Competition): boolean {
+  return PRELIMINARY_GROUPS.every(
+    (group) => competition.matches[matchIdForGroup(group)]?.status === 'COMPLETED',
+  );
+}
+
+function scoreMap(competition: Competition): Map<ParticipantId, number> {
+  const scores = new Map<ParticipantId, number>();
+  for (const participantData of PARTICIPANTS)
+    if (participantData.id !== competition.horseId) scores.set(participantData.id, 0);
+  for (const match of completedPrelimMatches(competition)) {
+    scores.set(match.players[0], match.totals[0]);
+    scores.set(match.players[1], match.totals[1]);
+  }
+  return scores;
+}
+
+/** Return all eight preliminary players ordered by score, retaining ties in place. */
+export function rankings(competition: Competition): RankingEntry[] {
+  const ordered = [...scoreMap(competition).entries()].sort((a, b) => b[1] - a[1]);
+  const result: RankingEntry[] = [];
+  for (let index = 0; index < ordered.length; index += 1) {
+    const [participantId, score] = ordered[index];
+    const previous = ordered[index - 1]?.[1];
+    const next = ordered[index + 1]?.[1];
+    const tied = previous === score || next === score;
+    const rank = index === 0 || previous !== score ? index + 1 : result[index - 1].rank;
+    result.push({
+      participantId,
+      score,
+      groupId: competition.assignments[participantId],
+      rank,
+      tied,
+      requiresTiebreak: tied,
+    });
+  }
+  return result;
+}
+
+/** Convenience helper for consumers that only need score-sorted IDs. */
+export function rankingOrder(competition: Competition): ParticipantId[] {
+  return rankings(competition).map((entry) => entry.participantId);
+}
+
+function participantsForGroup(
+  competition: Competition,
+  group: GroupId,
+): [ParticipantId, ParticipantId] {
+  const players = PARTICIPANTS.map((entry) => entry.id).filter(
+    (id) => competition.assignments[id] === group,
+  );
+  if (players.length !== 2) fail('INVALID_ASSIGNMENTS', `組別 ${group} 必須恰有兩位參賽者。`);
+  return [players[0], players[1]];
+}
+
+function ensureNoActiveMatch(competition: Competition): void {
+  if (competition.activeMatchId)
+    fail('MATCH_ACTIVE', `比賽 ${competition.activeMatchId} 尚未結束。`);
+}
+
+function makeRound(
+  roundNumber: number,
+  cards: [CardPair, CardPair],
+  score: ScoreResult,
+  totals: [number, number],
+  at: number,
+  shuffleNumber: number,
+  requestId?: string,
+): MatchRound {
+  return {
+    id: String(roundNumber),
+    roundNumber,
+    cards,
+    pointValues: score.pointValues,
+    points: [...score.pointValues] as [number, number],
+    suitValues: score.suitValues,
+    pointWinner: score.pointWinner,
+    pointDifference: score.pointDifference,
+    basePoints: score.basePoints,
+    multiplier: score.multiplier,
+    scores: score.roundScores,
+    roundScores: [...score.roundScores] as [number, number],
+    totals,
+    shuffleNumber,
+    ...(requestId ? { requestId } : {}),
+    submittedAt: at,
+  };
+}
+
+function setMatchCompletion(match: Match, at: number): void {
+  const winnerIndex: 0 | 1 | null =
+    match.totals[0] >= 21 && match.totals[1] >= 21
+      ? null
+      : match.totals[0] >= 21
+        ? 0
+        : match.totals[1] >= 21
+          ? 1
+          : null;
+  if (winnerIndex === null) {
+    match.status = 'ACTIVE';
+    match.winner = null;
+    match.loser = null;
+    delete match.completedAt;
+    return;
+  }
+  match.status = 'COMPLETED';
+  match.winner = match.players[winnerIndex];
+  match.loser = match.players[1 - winnerIndex];
+  match.completedAt = at;
+}
+
+function updateCompetitionAfterMatch(competition: Competition, match: Match, at: number): void {
+  if (match.status === 'ACTIVE') {
+    competition.activeMatchId = match.id;
+    competition.status =
+      match.type === 'preliminary'
+        ? 'PRELIMINARY'
+        : match.type === 'horse'
+          ? 'HORSE_BATTLE'
+          : 'TIEBREAK';
+    return;
+  }
+  competition.activeMatchId = null;
+  if (match.type === 'preliminary')
+    competition.status = allPrelimComplete(competition) ? 'TIEBREAK' : 'PRELIMINARY';
+  else if (match.type === 'tiebreak') competition.status = 'TIEBREAK';
+  else {
+    competition.status = 'HORSE_BATTLE';
+    if (competition.horseChallenge) {
+      const success = match.winner === competition.horseChallenge.horseId;
+      competition.horseChallenge.result = success ? 'success' : 'failure';
+      competition.horseChallenge.success = success;
+      competition.horseChallenge.winnerId = match.winner;
+      competition.horseChallenge.completedAt = at;
+    }
+  }
+}
+
+function applyStartNext(competition: Competition, at: number): Competition {
+  if (competition.status !== 'NOT_STARTED' && competition.status !== 'PRELIMINARY')
+    fail('INVALID_STATE', '目前狀態不能開始下一組初賽。');
+  ensureNoActiveMatch(competition);
+  const nextGroup = PRELIMINARY_GROUPS.find(
+    (group) => !competition.matches[matchIdForGroup(group)],
+  );
+  if (!nextGroup) {
+    if (allPrelimComplete(competition)) {
+      competition.status = 'TIEBREAK';
+      return bump(competition);
+    }
+    fail('INVALID_STATE', '初賽順序或比賽資料不完整。');
+  }
+  const group = nextGroup as GroupId;
+  const id = matchIdForGroup(group);
+  if (Object.keys(competition.matches).length >= MAX_MATCHES)
+    fail('MAX_MATCHES', `單一競賽最多只能有 ${MAX_MATCHES} 場比賽。`);
+  const sequence =
+    Math.max(0, ...Object.values(competition.matches).map((match) => match.sequence || 0)) + 1;
+  competition.matches[id] = makeMatch(
+    id,
+    'preliminary',
+    participantsForGroup(competition, group),
+    at,
+    group,
+    undefined,
+    sequence,
+  );
+  competition.activeMatchId = id;
+  competition.status = 'PRELIMINARY';
+  return bump(competition);
+}
+
+function assertCardAvailability(match: Match, cards: [CardPair, CardPair]): void {
+  validateDistinctCards(cards);
+  const used = new Set(match.usedCards);
+  for (const card of cards.flat())
+    if (used.has(cardKey(card)))
+      fail('CARD_ALREADY_USED', `牌 ${cardKey(card)} 已在本輪洗牌後使用。`);
+  if (52 - used.size < 4) fail('RESHUFFLE_REQUIRED', '剩餘牌數不足四張，請先執行明確洗牌。');
+}
+
+function applySubmitRound(
+  competition: Competition,
+  command: SubmitRoundCommand,
+  at: number,
+): Competition {
+  const match = findMatch(competition, command.matchId);
+  // Idempotency is checked before active/status/version-like guards. A host
+  // retry may arrive after the terminal round or after the next match starts.
+  const cards = normalizeCards(command.cards);
+  const payload = canonicalCardPayload(cards);
+  const existingPayload = match.requestLog[command.requestId];
+  if (existingPayload !== undefined) {
+    const existing = decodeRequestPayload(existingPayload);
+    if (
+      existing.cards === payload &&
+      (existing.roundNumber === null || existing.roundNumber === command.roundNumber)
+    )
+      return clone(competition);
+    fail('DUPLICATE_REQUEST_CONFLICT', `requestId ${command.requestId} 已經用於另一組牌。`);
+  }
+  if (competition.activeMatchId !== match.id)
+    fail('NO_ACTIVE_MATCH', `比賽 ${match.id} 目前不是活動中的比賽。`);
+  if (match.status === 'COMPLETED') fail('MATCH_COMPLETE', '已完成的比賽不能再提交回合。');
+  if (match.status !== 'ACTIVE') fail('INVALID_STATE', '比賽尚未進入可計分狀態。');
+  if (!Number.isInteger(command.roundNumber) || command.roundNumber < 1)
+    fail('INVALID_ROUND', '回合編號必須是正整數。');
+  const existingRound = match.rounds[String(command.roundNumber)];
+  if (existingRound) {
+    if (
+      existingRound.requestId === command.requestId &&
+      canonicalCardPayload(existingRound.cards) === payload
+    )
+      return clone(competition);
+    fail('ROUND_CONFLICT', `回合 ${command.roundNumber} 已經提交。`);
+  }
+  if (command.roundNumber !== match.nextRound)
+    fail('ROUND_CONFLICT', `下一個可提交回合是 ${match.nextRound}。`);
+  if (Object.keys(match.rounds).length >= MAX_ROUNDS_PER_MATCH)
+    fail('MATCH_ROUND_LIMIT', `比賽最多只能有 ${MAX_ROUNDS_PER_MATCH} 回合。`);
+  assertCardAvailability(match, cards);
+  const scored = scoreCards(cards);
+  const totals: [number, number] = [
+    match.totals[0] + scored.roundScores[0],
+    match.totals[1] + scored.roundScores[1],
+  ];
+  const round = makeRound(
+    command.roundNumber,
+    cards,
+    scored,
+    totals,
+    at,
+    match.shuffleNumber,
+    command.requestId,
+  );
+  match.rounds[round.id] = round;
+  match.currentRound = command.roundNumber;
+  match.nextRound = command.roundNumber + 1;
+  match.totals = totals;
+  match.scores = [...totals] as [number, number];
+  match.usedCards = [...match.usedCards, ...cards.flat().map(cardKey)];
+  match.requestLog[command.requestId] = requestPayload(command.roundNumber, cards);
+  setMatchCompletion(match, at);
+  updateCompetitionAfterMatch(competition, match, at);
+  return bump(competition);
+}
+
+function latestMatchId(competition: Competition): string | null {
+  const latest = Object.values(competition.matches).sort(
+    (a, b) => (b.sequence || 0) - (a.sequence || 0),
+  )[0];
+  return latest?.id ?? null;
+}
+
+function assertCorrectionTarget(
+  competition: Competition,
+  match: Match,
+  roundNumber: number,
+): MatchRound {
+  const isHorseCorrection =
+    match.type === 'horse' && competition.status === 'HORSE_BATTLE' && !!competition.horseChallenge;
+  if (
+    competition.finalRanking ||
+    competition.status === 'FINALIZED' ||
+    competition.status === 'AWARDS' ||
+    (!isHorseCorrection && (competition.ranking || competition.horseChallenge))
+  )
+    fail('DOWNSTREAM_EXISTS', '排名或黑馬流程已開始，不能更正上游比賽。');
+  if (latestMatchId(competition) !== match.id)
+    fail('DOWNSTREAM_EXISTS', '只能更正尚未開始下一場比賽的最新一場比賽。');
+  if (competition.activeMatchId && competition.activeMatchId !== match.id)
+    fail('DOWNSTREAM_EXISTS', '目前已有另一場比賽進行中，不能更正這場比賽。');
+  const round = match.rounds[String(roundNumber)];
+  if (!round) fail('INVALID_ROUND', `找不到回合 ${roundNumber}。`);
+  return round;
+}
+
+function recalculateMatch(
+  match: Match,
+  replacementRound: number,
+  replacementCards: [CardPair, CardPair],
+  at: number,
+  reason: string,
+): { old: MatchRound; newRound: MatchRound } {
+  const old = clone(match.rounds[String(replacementRound)]);
+  const roundNumbers = Object.keys(match.rounds)
+    .map(Number)
+    .sort((a, b) => a - b);
+  const usedByShuffle = new Map<number, Set<string>>();
+  let totals: [number, number] = [0, 0];
+  let replacement: MatchRound | null = null;
+  for (const number of roundNumbers) {
+    const source = match.rounds[String(number)];
+    const cards = number === replacementRound ? replacementCards : source.cards;
+    validateDistinctCards(cards);
+    const used = usedByShuffle.get(source.shuffleNumber) ?? new Set<string>();
+    for (const card of cards.flat()) {
+      const key = cardKey(card);
+      if (used.has(key)) fail('CARD_ALREADY_USED', `牌 ${key} 在同一輪洗牌後重複使用。`);
+      used.add(key);
+    }
+    usedByShuffle.set(source.shuffleNumber, used);
+    const score = scoreCards(cards);
+    totals = [totals[0] + score.roundScores[0], totals[1] + score.roundScores[1]];
+    if (number < roundNumbers[roundNumbers.length - 1] && (totals[0] >= 21 || totals[1] >= 21))
+      fail('PREMATURE_END', '更正後比賽會在後續已保存回合之前結束，不能保留那些回合。');
+    const rebuilt = makeRound(
+      number,
+      cards,
+      score,
+      totals,
+      source.submittedAt,
+      source.shuffleNumber,
+      source.requestId,
+    );
+    if (number === replacementRound) {
+      rebuilt.correctedAt = at;
+      rebuilt.correctionReason = reason;
+      replacement = rebuilt;
+    } else if (source.correctedAt !== undefined) {
+      rebuilt.correctedAt = source.correctedAt;
+      rebuilt.correctionReason = source.correctionReason;
+    }
+    match.rounds[String(number)] = rebuilt;
+  }
+  if (!replacement) fail('INVALID_ROUND', `找不到回合 ${replacementRound}。`);
+  match.totals = totals;
+  match.scores = [...totals] as [number, number];
+  match.usedCards = [...(usedByShuffle.get(match.shuffleNumber) ?? new Set<string>())];
+  setMatchCompletion(match, at);
+  return { old, newRound: replacement };
+}
+
+function applyCorrection(
+  competition: Competition,
+  command: CorrectRoundCommand,
+  at: number,
+): Competition {
+  const match = findMatch(competition, command.matchId);
+  const old = assertCorrectionTarget(competition, match, command.roundNumber);
+  const cards = normalizeCards(command.cards);
+  const candidate = clone(competition);
+  const candidateMatch = candidate.matches[match.id];
+  const result = recalculateMatch(candidateMatch, command.roundNumber, cards, at, command.reason);
+  candidate.audit.push({
+    type: 'correction',
+    at,
+    matchId: match.id,
+    roundNumber: command.roundNumber,
+    reason: command.reason,
+    old,
+    new: result.newRound,
+  });
+  if (candidateMatch.type === 'horse' && candidate.horseChallenge) {
+    candidate.horseChallenge.result = null;
+    candidate.horseChallenge.success = null;
+    candidate.horseChallenge.winnerId = null;
+    delete candidate.horseChallenge.completedAt;
+  }
+  updateCompetitionAfterMatch(candidate, candidateMatch, at);
+  return bump(candidate);
+}
+
+function applyReshuffle(
+  competition: Competition,
+  command: ReshuffleCommand,
+  at: number,
+): Competition {
+  const match = findMatch(competition, command.matchId);
+  if (competition.activeMatchId !== match.id)
+    fail('NO_ACTIVE_MATCH', `比賽 ${match.id} 目前不是活動中的比賽。`);
+  if (match.status === 'COMPLETED') fail('MATCH_COMPLETE', '已完成的比賽不能洗牌。');
+  const remaining = 52 - new Set(match.usedCards).size;
+  if (remaining >= 4) fail('RESHUFFLE_NOT_ALLOWED', '剩餘四張以上牌卡時不能重新洗牌。');
+  match.shuffleNumber += 1;
+  match.usedCards = [];
+  match.shuffleEvents.push(
+    makeShuffleEvent(match.shuffleNumber, at, 'remaining-under-four', 52 - remaining),
+  );
+  return bump(competition);
+}
+
+function tiedGroups(competition: Competition): Map<number, ParticipantId[]> {
+  const grouped = new Map<number, ParticipantId[]>();
+  for (const entry of rankings(competition))
+    grouped.set(entry.score, [...(grouped.get(entry.score) ?? []), entry.participantId]);
+  return grouped;
+}
+
+function applyCreateTiebreak(
+  competition: Competition,
+  command: CreateTiebreakCommand,
+  at: number,
+): Competition {
+  if (competition.status !== 'TIEBREAK' || !allPrelimComplete(competition))
+    fail('INVALID_STATE', '目前不能建立同分加賽。');
+  ensureNoActiveMatch(competition);
+  const [first, second] = command.players;
+  if (
+    !participant(first) ||
+    !participant(second) ||
+    first === competition.horseId ||
+    second === competition.horseId ||
+    first === second
+  )
+    fail('TIEBREAK_CONFLICT', '同分加賽必須選擇兩位不同的初賽參賽者。');
+  const scoreById = new Map(
+    rankings(competition).map((entry) => [entry.participantId, entry.score]),
+  );
+  if (scoreById.get(first) !== scoreById.get(second))
+    fail('NOT_TIED', '同分加賽只能安排在同分群內。');
+  const alreadyPlayed = Object.values(competition.matches).some(
+    (match) =>
+      match.type === 'tiebreak' && match.players.includes(first) && match.players.includes(second),
+  );
+  if (alreadyPlayed) fail('TIEBREAK_CONFLICT', '這兩位參賽者已經完成或正在進行同分加賽。');
+  if (Object.keys(competition.matches).length >= MAX_MATCHES)
+    fail('MAX_MATCHES', `單一競賽最多只能有 ${MAX_MATCHES} 場比賽。`);
+  const id = `tiebreak:${Object.values(competition.matches).filter((match) => match.type === 'tiebreak').length + 1}`;
+  const sequence =
+    Math.max(0, ...Object.values(competition.matches).map((match) => match.sequence || 0)) + 1;
+  competition.matches[id] = makeMatch(
+    id,
+    'tiebreak',
+    [first, second],
+    at,
+    undefined,
+    scoreById.get(first),
+    sequence,
+  );
+  competition.activeMatchId = id;
+  competition.status = 'TIEBREAK';
+  return bump(competition);
+}
+
+function assertRankingOrder(competition: Competition, order: ParticipantId[]): void {
+  const expected = new Set(
+    PARTICIPANTS.map((entry) => entry.id).filter((id) => id !== competition.horseId),
+  );
+  if (order.length !== 8 || new Set(order).size !== 8 || order.some((id) => !expected.has(id)))
+    fail('RANKING_INVALID', '初賽排名必須恰好包含八位非黑馬參賽者，且不得重複。');
+  const entries = rankings(competition);
+  const scoreById = new Map(entries.map((entry) => [entry.participantId, entry.score]));
+  for (let index = 1; index < order.length; index += 1)
+    if ((scoreById.get(order[index - 1]) ?? -1) < (scoreById.get(order[index]) ?? -1))
+      fail('RANKING_INVALID', '排名必須依初賽積分由高至低。');
+  const groups = tiedGroups(competition);
+  const completed = Object.values(competition.matches).filter(
+    (match) => match.type === 'tiebreak' && match.status === 'COMPLETED',
+  );
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    if (group.length === 2) {
+      const [a, b] = group;
+      const evidence = completed.find(
+        (match) => match.players.includes(a) && match.players.includes(b),
+      );
+      if (!evidence || !evidence.winner)
+        fail('TIEBREAK_REQUIRED', '兩人同分群必須先完成一場加賽，且由勝者排在前面。');
+      if (order.indexOf(evidence.winner) > order.indexOf(evidence.loser!))
+        fail('TIEBREAK_CONFLICT', '確認排名與已完成的同分加賽結果矛盾。');
+    } else {
+      const played = new Set<ParticipantId>();
+      for (const match of completed)
+        if (match.players.every((id) => group.includes(id))) {
+          played.add(match.players[0]);
+          played.add(match.players[1]);
+        }
+      if (group.some((id) => !played.has(id)))
+        fail('TIEBREAK_REQUIRED', '同分群中的每位參賽者都必須有已完成的加賽紀錄。');
+    }
+  }
+}
+
+function applyConfirmRanking(
+  competition: Competition,
+  command: ConfirmRankingCommand,
+  at: number,
+): Competition {
+  if (competition.status !== 'TIEBREAK' || !allPrelimComplete(competition))
+    fail('INVALID_STATE', '四組初賽尚未全部完成。');
+  ensureNoActiveMatch(competition);
+  assertRankingOrder(competition, command.order);
+  competition.ranking = [...command.order];
+  competition.audit.push({ type: 'ranking-confirmed', at, order: [...command.order] });
+  competition.status = 'HORSE_DRAW';
+  return bump(competition);
+}
+
+function applyHorseDraw(
+  competition: Competition,
+  command: HorseDrawCommand,
+  at: number,
+): Competition {
+  if (
+    competition.status !== 'HORSE_DRAW' ||
+    !competition.ranking ||
+    competition.ranking.length !== 8
+  )
+    fail('INVALID_STATE', '尚未完成八人排名，不能抽取黑馬挑戰名次。');
+  if (competition.horseChallenge) fail('HORSE_ALREADY_DRAWN', '黑馬挑戰名次只能抽取一次。');
+  const targetId = competition.ranking[command.rank - 1];
+  if (!targetId) fail('HORSE_DRAW_INVALID', '挑戰名次必須介於第 1 至第 8 名。');
+  if (Object.keys(competition.matches).length >= MAX_MATCHES)
+    fail('MAX_MATCHES', `單一競賽最多只能有 ${MAX_MATCHES} 場比賽。`);
+  const matchId = 'horse';
+  const sequence =
+    Math.max(0, ...Object.values(competition.matches).map((match) => match.sequence || 0)) + 1;
+  competition.matches[matchId] = makeMatch(
+    matchId,
+    'horse',
+    [competition.horseId, targetId],
+    at,
+    undefined,
+    undefined,
+    sequence,
+  );
+  competition.horseChallenge = {
+    horseId: competition.horseId,
+    rank: command.rank,
+    targetId,
+    matchId,
+    result: null,
+    winnerId: null,
+    success: null,
+    drawnAt: at,
+  };
+  competition.audit.push({ type: 'horse-draw', at, rank: command.rank, targetId });
+  competition.activeMatchId = matchId;
+  competition.status = 'HORSE_BATTLE';
+  return bump(competition);
+}
+
+function applyFinalize(competition: Competition, at: number): Competition {
+  if (
+    competition.status !== 'HORSE_BATTLE' ||
+    !competition.ranking ||
+    !competition.horseChallenge ||
+    competition.activeMatchId ||
+    !competition.horseChallenge.result
+  )
+    fail('HORSE_BATTLE_INCOMPLETE', '黑馬對決尚未完成。');
+  const { horseChallenge } = competition;
+  const finalRanking = [...competition.ranking];
+  if (horseChallenge.success) {
+    const targetIndex = finalRanking.indexOf(horseChallenge.targetId);
+    if (targetIndex < 0) fail('FINAL_RANKING_INVALID', '找不到黑馬挑戰對象的原排名。');
+    finalRanking.splice(targetIndex, 0, horseChallenge.horseId);
+  } else finalRanking.push(horseChallenge.horseId);
+  if (new Set(finalRanking).size !== 9)
+    fail('FINAL_RANKING_INVALID', '最終排名必須包含九位不同參賽者。');
+  competition.finalRanking = finalRanking;
+  competition.audit.push({ type: 'finalized', at, finalRanking: [...finalRanking] });
+  competition.status = 'FINALIZED';
+  return bump(competition);
+}
+
+const AWARD_SPECS: Omit<Award, 'participantId'>[] = [
+  { rank: 1, name: '森福德的祕寶', amount: null, description: '神秘獎項' },
+  { rank: 2, name: 'BB 幫你刷', amount: null, description: '金額未揭曉' },
+  { rank: 3, name: '現金獎', amount: 10000, description: 'NT$10,000' },
+  { rank: 4, name: '現金獎', amount: 8800, description: 'NT$8,800' },
+  { rank: 5, name: '現金獎', amount: 8600, description: 'NT$8,600' },
+  { rank: 6, name: '現金獎', amount: 8000, description: 'NT$8,000' },
+  { rank: 7, name: '現金獎', amount: 6800, description: 'NT$6,800' },
+  { rank: 8, name: '現金獎', amount: 6600, description: 'NT$6,600' },
+  { rank: 9, name: '現金獎', amount: 6000, description: 'NT$6,000' },
+];
+
+function applyAwards(competition: Competition, at: number): Competition {
+  if (
+    competition.status !== 'FINALIZED' ||
+    !competition.finalRanking ||
+    competition.finalRanking.length !== 9
+  )
+    fail('INVALID_STATE', '尚未完成九人最終排名，不能配發獎項。');
+  if (competition.awards) fail('AWARDS_ALREADY_ISSUED', '獎項已經配發。');
+  competition.awards = AWARD_SPECS.map((spec, index) => ({
+    ...spec,
+    participantId: competition.finalRanking![index],
+  }));
+  competition.audit.push({ type: 'awards', at, awards: clone(competition.awards) });
+  competition.status = 'AWARDS';
+  return bump(competition);
+}
+
+function isCommandType(value: unknown): value is CompetitionCommand['type'] {
+  return (
+    value === 'start-next' ||
+    value === 'submit-round' ||
+    value === 'correct-round' ||
+    value === 'reshuffle' ||
+    value === 'create-tiebreak' ||
+    value === 'confirm-ranking' ||
+    value === 'horse-draw' ||
+    value === 'finalize' ||
+    value === 'awards'
+  );
+}
+
+function commandObject(value: unknown): Record<string, unknown> {
+  if (!isRecord(value) || !isCommandType(value.type))
+    fail('UNKNOWN_COMMAND', '未知或缺少競賽指令類型。');
+  return value;
+}
+
+function validMatchId(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 160;
+}
+
+/** Runtime boundary parser. Backend envelopes must call this before the reducer. */
+export function parseCompetitionCommand(value: unknown): CompetitionCommand {
+  const command = commandObject(value);
+  switch (command.type) {
+    case 'start-next':
+    case 'finalize':
+    case 'awards':
+      return { type: command.type } as CompetitionCommand;
+    case 'submit-round':
+      if (
+        !validMatchId(command.matchId) ||
+        !Number.isInteger(command.roundNumber) ||
+        (command.roundNumber as number) < 1 ||
+        typeof command.requestId !== 'string' ||
+        !/^[A-Za-z0-9_-]{1,100}$/.test(command.requestId) ||
+        command.requestId === '__proto__' ||
+        command.requestId === 'constructor' ||
+        command.requestId === 'prototype'
+      )
+        fail('INVALID_COMMAND', '提交回合指令欄位錯誤。');
+      normalizeCards(command.cards);
+      return {
+        type: 'submit-round',
+        matchId: command.matchId as string,
+        roundNumber: command.roundNumber as number,
+        cards: command.cards as FourCards,
+        requestId: command.requestId as string,
+      };
+    case 'correct-round':
+      if (
+        !validMatchId(command.matchId) ||
+        !Number.isInteger(command.roundNumber) ||
+        (command.roundNumber as number) < 1 ||
+        typeof command.reason !== 'string' ||
+        command.reason.trim().length === 0 ||
+        command.reason.length > 1000
+      )
+        fail('INVALID_COMMAND', '更正回合指令欄位錯誤。');
+      normalizeCards(command.cards);
+      return {
+        type: 'correct-round',
+        matchId: command.matchId as string,
+        roundNumber: command.roundNumber as number,
+        cards: command.cards as FourCards,
+        reason: command.reason as string,
+      };
+    case 'reshuffle':
+      if (!validMatchId(command.matchId)) fail('INVALID_COMMAND', '洗牌指令缺少 matchId。');
+      return { type: 'reshuffle', matchId: command.matchId };
+    case 'create-tiebreak':
+      if (
+        !Array.isArray(command.players) ||
+        command.players.length !== 2 ||
+        !participant(command.players[0]) ||
+        !participant(command.players[1])
+      )
+        fail('INVALID_COMMAND', '同分加賽必須指定兩位已知參賽者。');
+      return {
+        type: 'create-tiebreak',
+        players: [command.players[0], command.players[1]] as [ParticipantId, ParticipantId],
+      };
+    case 'confirm-ranking':
+      if (
+        !Array.isArray(command.order) ||
+        command.order.length !== 8 ||
+        command.order.some((id) => !participant(id))
+      )
+        fail('INVALID_COMMAND', '確認排名必須包含八位已知參賽者。');
+      return { type: 'confirm-ranking', order: [...command.order] as ParticipantId[] };
+    case 'horse-draw':
+      if (
+        !Number.isInteger(command.rank) ||
+        (command.rank as number) < 1 ||
+        (command.rank as number) > 8
+      )
+        fail('INVALID_COMMAND', '黑馬挑戰名次必須介於 1 至 8。');
+      return { type: 'horse-draw', rank: command.rank as HorseDrawCommand['rank'] };
+  }
+  fail('INVALID_COMMAND', '無法解析競賽指令。');
+}
+
+function normalizeRound(raw: unknown): MatchRound | null {
+  if (!isRecord(raw)) return null;
+  const roundNumber = Number(raw.roundNumber ?? raw.id);
+  if (!Number.isInteger(roundNumber) || roundNumber < 1) return null;
+  const cards = (() => {
+    try {
+      return normalizeCards(raw.cards);
+    } catch {
+      return null;
+    }
+  })();
+  if (!cards) return null;
+  const score = scoreCards(cards);
+  const totals =
+    Array.isArray(raw.totals) && raw.totals.length === 2
+      ? ([Number(raw.totals[0]) || 0, Number(raw.totals[1]) || 0] as [number, number])
+      : ([...score.roundScores] as [number, number]);
+  return {
+    id: String(raw.id ?? roundNumber),
+    roundNumber,
+    cards,
+    pointValues: score.pointValues,
+    points: [...score.pointValues] as [number, number],
+    suitValues: score.suitValues,
+    pointWinner: score.pointWinner,
+    pointDifference: score.pointDifference,
+    basePoints: score.basePoints,
+    multiplier: score.multiplier,
+    scores:
+      Array.isArray(raw.scores) && raw.scores.length === 2
+        ? ([Number(raw.scores[0]) || 0, Number(raw.scores[1]) || 0] as [number, number])
+        : score.roundScores,
+    roundScores: score.roundScores,
+    totals,
+    shuffleNumber: Number(raw.shuffleNumber) || 0,
+    ...(typeof raw.requestId === 'string' ? { requestId: raw.requestId } : {}),
+    submittedAt: Number(raw.submittedAt) || 0,
+    ...(Number.isFinite(Number(raw.correctedAt)) ? { correctedAt: Number(raw.correctedAt) } : {}),
+    ...(typeof raw.correctionReason === 'string' ? { correctionReason: raw.correctionReason } : {}),
+  };
+}
+
+function normalizeMatch(id: string, raw: unknown): Match | null {
+  const value = isRecord(raw) ? raw : {};
+  const rounds: Record<string, MatchRound> = {};
+  const rawRounds = value.rounds;
+  if (isRecord(rawRounds))
+    for (const [key, item] of Object.entries(rawRounds)) {
+      const round = normalizeRound(item);
+      if (!round) return null;
+      rounds[String(round.roundNumber || key)] = round;
+    }
+  else if (Array.isArray(rawRounds))
+    for (const [index, item] of rawRounds.entries()) {
+      // Firebase represents dense one-based keys as an array with a null at 0.
+      if (index === 0 && item == null) continue;
+      const round = normalizeRound(item);
+      if (!round || round.roundNumber !== index) return null;
+      rounds[String(round.roundNumber)] = round;
+    }
+  if (
+    !(
+      Array.isArray(value.players) &&
+      value.players.length === 2 &&
+      participant(value.players[0]) &&
+      participant(value.players[1])
+    )
+  )
+    return null;
+  const players = [value.players[0], value.players[1]] as [ParticipantId, ParticipantId];
+  const totals: [number, number] =
+    Array.isArray(value.totals) && value.totals.length === 2
+      ? [Number(value.totals[0]) || 0, Number(value.totals[1]) || 0]
+      : Array.isArray(value.scores) && value.scores.length === 2
+        ? [Number(value.scores[0]) || 0, Number(value.scores[1]) || 0]
+        : [0, 0];
+  const status =
+    value.status === 'COMPLETED' || value.status === 'ACTIVE' || value.status === 'PENDING'
+      ? value.status
+      : Object.keys(rounds).length
+        ? 'ACTIVE'
+        : 'PENDING';
+  const usedCards = Array.isArray(value.usedCards)
+    ? value.usedCards.filter((key): key is string => typeof key === 'string')
+    : [];
+  const shuffleEvents = Array.isArray(value.shuffleEvents)
+    ? value.shuffleEvents
+        .filter(isRecord)
+        .map((event, index) => ({
+          type: 'shuffle' as const,
+          at: Number(event.at) || 0,
+          number: Number(event.number) || index,
+          reason:
+            event.reason === 'remaining-under-four'
+              ? ('remaining-under-four' as const)
+              : ('match-start' as const),
+          usedBefore: Number(event.usedBefore) || 0,
+        }))
+    : [];
+  const currentRound =
+    Number(value.currentRound) ||
+    Object.keys(rounds)
+      .map(Number)
+      .sort((a, b) => b - a)[0] ||
+    0;
+  return {
+    id,
+    sequence: Number(value.sequence) || 0,
+    type: value.type === 'tiebreak' || value.type === 'horse' ? value.type : 'preliminary',
+    ...(value.groupId && GROUPS.some((group) => group.id === value.groupId)
+      ? { groupId: value.groupId as GroupId }
+      : {}),
+    players,
+    status,
+    currentRound,
+    nextRound: Number(value.nextRound) || currentRound + 1,
+    rounds,
+    totals,
+    scores: [...totals] as [number, number],
+    winner: participant(value.winner) ? value.winner : null,
+    loser: participant(value.loser) ? value.loser : null,
+    usedCards,
+    shuffleNumber: Number(value.shuffleNumber) || 0,
+    shuffleEvents,
+    requestLog:
+      isRecord(value.requestLog) || Array.isArray(value.requestLog)
+        ? Object.fromEntries(
+            Object.entries(value.requestLog).filter(
+              (entry): entry is [string, string] => typeof entry[1] === 'string',
+            ),
+          )
+        : {},
+    ...(Number.isFinite(Number(value.completedAt))
+      ? { completedAt: Number(value.completedAt) }
+      : {}),
+    ...(Number.isFinite(Number(value.tiebreakScore))
+      ? { tiebreakScore: Number(value.tiebreakScore) }
+      : {}),
+  };
+}
+
+function normalizeHorseChallenge(raw: Record<string, unknown>): HorseChallenge | null {
+  const horseId = participant(raw.horseId) ? raw.horseId : null;
+  const targetId = participant(raw.targetId) ? raw.targetId : null;
+  const rank = Number(raw.rank);
+  if (
+    !horseId ||
+    !targetId ||
+    !Number.isInteger(rank) ||
+    rank < 1 ||
+    rank > 8 ||
+    typeof raw.matchId !== 'string'
+  )
+    return null;
+  return {
+    horseId,
+    rank: rank as HorseChallenge['rank'],
+    targetId,
+    matchId: raw.matchId,
+    result: raw.result === 'success' || raw.result === 'failure' ? raw.result : null,
+    winnerId: participant(raw.winnerId) ? raw.winnerId : null,
+    success: typeof raw.success === 'boolean' ? raw.success : null,
+    drawnAt: Number(raw.drawnAt) || 0,
+    ...(Number.isFinite(Number(raw.completedAt)) ? { completedAt: Number(raw.completedAt) } : {}),
+  };
+}
+
+function isAward(value: unknown): value is Award {
+  return (
+    isRecord(value) &&
+    Number.isInteger(value.rank) &&
+    typeof value.name === 'string' &&
+    (value.amount === null || value.amount === undefined || typeof value.amount === 'number') &&
+    typeof value.description === 'string' &&
+    participant(value.participantId)
+  );
+}
+
+function normalizeAward(value: unknown): Award | null {
+  if (!isAward(value)) return null;
+  return {
+    rank: value.rank,
+    name: value.name,
+    amount: value.amount ?? null,
+    description: value.description,
+    participantId: value.participantId,
+  };
+}
+
+function isCorrectionAudit(value: unknown): value is CorrectionAudit {
+  return (
+    isRecord(value) &&
+    value.type === 'correction' &&
+    Number.isFinite(Number(value.at)) &&
+    typeof value.matchId === 'string' &&
+    Number.isInteger(value.roundNumber) &&
+    typeof value.reason === 'string' &&
+    !!normalizeRound(value.old) &&
+    !!normalizeRound(value.new)
+  );
+}
+
+function isActionAudit(value: unknown): value is ActionAudit {
+  return (
+    isRecord(value) &&
+    (value.type === 'ranking-confirmed' ||
+      value.type === 'horse-draw' ||
+      value.type === 'finalized' ||
+      value.type === 'awards') &&
+    Number.isFinite(Number(value.at))
+  );
+}
+
+/**
+ * Restore a competition document after an RTDB JSON round-trip. RTDB drops
+ * nulls and empty maps/arrays, so lifecycle fields and nested maps are filled.
+ */
+export function normalizeCompetition(raw: unknown): Competition | null {
+  if (raw === null || raw === undefined) return null;
+  if (!isRecord(raw)) fail('INVALID_STATE', '競賽資料格式錯誤。');
+  if (!validateAssignments(raw.assignments))
+    fail('INVALID_ASSIGNMENTS', '競賽分組資料不完整或不合法。');
+  const assignments = raw.assignments as Record<ParticipantId, GroupId>;
+  const matches: Record<string, Match> = {};
+  if (isRecord(raw.matches))
+    for (const [id, match] of Object.entries(raw.matches)) {
+      if (!/^[A-Za-z0-9:_-]{1,160}$/.test(id))
+        fail('INVALID_STATE', `競賽比賽識別碼 ${id} 不合法。`);
+      const normalized = normalizeMatch(id, match);
+      if (!normalized) fail('INVALID_STATE', `競賽比賽 ${id} 的資料格式錯誤。`);
+      matches[id] = normalized;
+    }
+  const horseId = participant(raw.horseId)
+    ? raw.horseId
+    : PARTICIPANTS.find((entry) => assignments[entry.id] === 'dark_horse')?.id;
+  if (!horseId) fail('INVALID_ASSIGNMENTS', '競賽資料缺少黑馬身份。');
+  const statuses: CompetitionStatus[] = [
+    'NOT_STARTED',
+    'PRELIMINARY',
+    'TIEBREAK',
+    'HORSE_DRAW',
+    'HORSE_BATTLE',
+    'FINALIZED',
+    'AWARDS',
+  ];
+  const status = statuses.includes(raw.status as CompetitionStatus)
+    ? (raw.status as CompetitionStatus)
+    : 'NOT_STARTED';
+  const awards = Array.isArray(raw.awards)
+    ? raw.awards.flatMap((value) => {
+        const award = normalizeAward(value);
+        return award ? [award] : [];
+      })
+    : undefined;
+  const normalized: Competition = {
+    id: typeof raw.id === 'string' ? raw.id : '',
+    eventId: typeof raw.eventId === 'string' ? raw.eventId : '',
+    drawId: typeof raw.drawId === 'string' ? raw.drawId : typeof raw.id === 'string' ? raw.id : '',
+    eventRound: Number(raw.eventRound) || 0,
+    createdAt: Number(raw.createdAt) || 0,
+    updatedAt: Number(raw.updatedAt) || Number(raw.createdAt) || 0,
+    version: Number.isInteger(raw.version) && Number(raw.version) >= 0 ? Number(raw.version) : 0,
+    status,
+    assignments: assignments as Record<ParticipantId, GroupId>,
+    horseId,
+    matches,
+    activeMatchId:
+      typeof raw.activeMatchId === 'string' && raw.activeMatchId ? raw.activeMatchId : null,
+    preliminaryOrder:
+      Array.isArray(raw.preliminaryOrder) &&
+      raw.preliminaryOrder.length === PRELIMINARY_GROUPS.length &&
+      new Set(raw.preliminaryOrder).size === PRELIMINARY_GROUPS.length &&
+      raw.preliminaryOrder.every((group) =>
+        PRELIMINARY_GROUPS.includes(group as (typeof PRELIMINARY_GROUPS)[number]),
+      )
+        ? ([...raw.preliminaryOrder] as GroupId[])
+        : [...PRELIMINARY_GROUPS],
+    ranking:
+      Array.isArray(raw.ranking) && raw.ranking.length ? raw.ranking.filter(participant) : null,
+    horseChallenge: isRecord(raw.horseChallenge)
+      ? normalizeHorseChallenge(raw.horseChallenge)
+      : null,
+    finalRanking:
+      Array.isArray(raw.finalRanking) && raw.finalRanking.length
+        ? raw.finalRanking.filter(participant)
+        : null,
+    ...(awards && awards.length ? { awards } : {}),
+    audit: Array.isArray(raw.audit)
+      ? raw.audit.filter(
+          (value): value is CompetitionAudit => isCorrectionAudit(value) || isActionAudit(value),
+        )
+      : [],
+  };
+  assertBounds(normalized);
+  return normalized;
+}
+
+/** Create the independent competition document for one revealed draw. */
+export function createCompetition(event: EventSnapshot, now = Date.now()): Competition {
+  if (!event?.draw) fail('DRAW_REQUIRED', '必須先完成分菜，才能建立競賽。');
+  if (!validateAssignments(event.draw.assignments))
+    fail('INVALID_ASSIGNMENTS', '分菜結果不是四組各兩人及一位黑馬。');
+  const horseId = PARTICIPANTS.find(
+    (entry) => event.draw!.assignments[entry.id] === 'dark_horse',
+  )?.id;
+  if (!horseId) fail('INVALID_ASSIGNMENTS', '分菜結果缺少黑馬。');
+  const competition: Competition = {
+    id: event.draw.id,
+    eventId: event.id,
+    drawId: event.draw.id,
+    eventRound: event.round,
+    createdAt: now,
+    updatedAt: now,
+    version: 0,
+    status: 'NOT_STARTED',
+    assignments: clone(event.draw.assignments),
+    horseId,
+    matches: {},
+    activeMatchId: null,
+    preliminaryOrder: [...PRELIMINARY_GROUPS],
+    ranking: null,
+    horseChallenge: null,
+    finalRanking: null,
+    audit: [],
+  };
+  assertBounds(competition);
+  return competition;
+}
+
+/** Pure state transition. The backend is responsible for auth and CAS. */
+export function applyCompetitionCommand(
+  input: Competition,
+  rawCommand: CompetitionCommand,
+  now = Date.now(),
+): Competition {
+  const command = parseCompetitionCommand(rawCommand);
+  const competition = normalizeCompetition(input);
+  if (!competition) fail('INVALID_STATE', '競賽資料不存在。');
+  const at = nowValue(now);
+  const beforeVersion = competition.version;
+  let result: Competition;
+  switch (command.type) {
+    case 'start-next':
+      result = applyStartNext(competition, at);
+      break;
+    case 'submit-round':
+      result = applySubmitRound(competition, command, at);
+      break;
+    case 'correct-round':
+      result = applyCorrection(competition, command, at);
+      break;
+    case 'reshuffle':
+      result = applyReshuffle(competition, command, at);
+      break;
+    case 'create-tiebreak':
+      result = applyCreateTiebreak(competition, command, at);
+      break;
+    case 'confirm-ranking':
+      result = applyConfirmRanking(competition, command, at);
+      break;
+    case 'horse-draw':
+      result = applyHorseDraw(competition, command, at);
+      break;
+    case 'finalize':
+      result = applyFinalize(competition, at);
+      break;
+    case 'awards':
+      result = applyAwards(competition, at);
+      break;
+  }
+  if (result.version !== beforeVersion) result.updatedAt = at;
+  return result;
+}

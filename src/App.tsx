@@ -1,4 +1,7 @@
-import { useCallback, useEffect, useState } from 'react';
+import type { Competition, CompetitionCommand } from '../shared/competition';
+import { CompetitionPanel } from './components/CompetitionPanel';
+import './competition.css';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { LogOut, Radio, RefreshCw, WifiOff } from 'lucide-react';
 import type { EventSnapshot, ParticipantId, Phase, Role, Session } from '../shared/domain';
 import { checkedInCount, DRAW_DURATION_MS, visiblePhase } from '../shared/domain';
@@ -235,11 +238,17 @@ interface GameShellProps {
 
 function GameShell({ client, event, session, actionBusy, appError, onDraw, onFillDemoSeats, onReset, onLogout, onCheckIn }: GameShellProps) {
   const [now, setNow] = useState(() => client.serverNow());
+  const [view, setView] = useState<'table' | 'competition'>('table');
+  useEffect(() => { if (event.competitionId) setView('competition'); }, [event.competitionId]);
   const phase = visiblePhase(event, now);
   const drawing = event.phase === 'DRAWING' && phase === 'DRAWING';
   const progress = getProgress(event, now);
   const count = checkedInCount(event);
   const participantCheckedIn = session.participantId ? Boolean(event.checkedIn?.[session.participantId]) : true;
+  const viewNavigation = (<nav className="festival-view-nav" aria-label="活動階段">
+          <button type="button" aria-pressed={view === 'table'} onClick={() => setView('table')}>圓桌與分組</button>
+          <button type="button" aria-pressed={view === 'competition'} onClick={() => setView('competition')}>決戰 21 點・積分與獎項</button>
+        </nav>);
 
   useEffect(() => {
     setNow(client.serverNow());
@@ -288,15 +297,17 @@ function GameShell({ client, event, session, actionBusy, appError, onDraw, onFil
         </div>
         {appError ? <div className="toast toast--inline" role="alert"><WifiOff size={16} /> {appError}</div> : null}
 
-        <div className="game-layout">
+        {view === 'competition' && phase === 'REVEALED' ? viewNavigation : null}
+        {view === 'competition' && phase === 'REVEALED' ? <CompetitionWorkspace key={event.draw?.id} client={client} event={event} session={session} /> : null}
+        <div className="game-layout" hidden={view === 'competition' && phase === 'REVEALED'}>
           <div className="game-primary">
             <TableScene event={event} now={now} serverNow={client.serverNow} phase={phase} highlightParticipantId={session.participantId} />
           </div>
           <aside className="game-sidebar">
             {session.role === 'host' ? (
-              <HostControls busy={actionBusy} event={event} onDraw={onDraw} onFillDemoSeats={onFillDemoSeats} onReset={onReset} phase={phase} />
+              <HostControls competitionNavigation={view === 'table' && phase === 'REVEALED' ? viewNavigation : undefined} busy={actionBusy} event={event} onDraw={onDraw} onFillDemoSeats={onFillDemoSeats} onReset={onReset} phase={phase} />
             ) : (
-              <ParticipantStatus event={event} phase={phase} participantId={session.participantId} checkedIn={participantCheckedIn} busy={actionBusy} onCheckIn={onCheckIn} />
+              <ParticipantStatus competitionNavigation={view === 'table' && phase === 'REVEALED' ? viewNavigation : undefined} event={event} phase={phase} participantId={session.participantId} checkedIn={participantCheckedIn} busy={actionBusy} onCheckIn={onCheckIn} />
             )}
             <div className="rules-card panel-card">
               <div className="rules-card__heading"><RefreshCw size={17} /><h2>今晚怎麼玩</h2></div>
@@ -316,6 +327,7 @@ function SparkleDot() {
 }
 
 interface ParticipantStatusProps {
+  competitionNavigation?: ReactNode;
   event: EventSnapshot;
   phase: Phase;
   participantId?: ParticipantId;
@@ -324,13 +336,14 @@ interface ParticipantStatusProps {
   onCheckIn: () => void;
 }
 
-function ParticipantStatus({ event, phase, participantId, checkedIn, busy, onCheckIn }: ParticipantStatusProps) {
+function ParticipantStatus({ competitionNavigation, event, phase, participantId, checkedIn, busy, onCheckIn }: ParticipantStatusProps) {
   const group = participantId && phase === 'REVEALED' ? event.draw?.assignments[participantId] : undefined;
   const needsCheckIn = Boolean(participantId && !checkedIn && (event.phase === 'WAITING' || event.phase === 'READY'));
   return (
     <aside className="participant-status panel-card">
       <div className="participant-status__heading"><span className="participant-status__icon">✦</span><div><p className="section-eyebrow">YOUR SEAT</p><h2>{group ? '你的隊伍已揭曉' : '你的座位已保留'}</h2></div></div>
-      {group ? <div className={`your-group your-group--${group}`}><span className="your-group__label">你是</span><b>{group === 'bear' ? '黑熊組' : group === 'carp' ? '鯉魚組' : group === 'plum' ? '梅花組' : group === 'bubble_tea' ? '珍奶組' : '黑馬'}</b><span>{group === 'dark_horse' ? '神秘逆襲席，請準備登場！' : '請和隊友一起出賽！'}</span></div> : null}
+      {competitionNavigation}
+      {group ? <div className={`your-group your-group--${group}`}><span className="your-group__label">你是</span><b>{group === 'bear' ? '黑熊組' : group === 'carp' ? '鯉魚組' : group === 'plum' ? '梅花組' : group === 'bubble_tea' ? '珍奶組' : '黑馬'}</b><span>{group === 'dark_horse' ? '神秘逆襲席，請準備登場！' : '請和同組夥伴準備對決！'}</span></div> : null}
       {needsCheckIn ? (
         <div className="checkin-action"><p>這一輪需要重新入座，準備好就按下報到。</p><button className="button button--primary button--full" disabled={busy} onClick={onCheckIn} type="button">{busy ? '報到中…' : '報到入座'}</button></div>
       ) : checkedIn ? (
@@ -340,4 +353,33 @@ function ParticipantStatus({ event, phase, participantId, checkedIn, busy, onChe
       )}
     </aside>
   );
+}
+
+
+function CompetitionWorkspace({client,event,session}: {client:GameClient;event:EventSnapshot;session:Session}) {
+  const [competition,setCompetition] = useState<Competition|null>(null);
+  const [error,setError] = useState('');
+  const [loading,setLoading] = useState(true);
+  useEffect(() => {
+    if (!event.draw) return;
+    setLoading(true);
+    let active = true;
+    const stop = client.watchCompetition(event.draw.id, snapshot => {
+      if (!active) return;
+      setCompetition(current => !current || !snapshot || current.drawId !== snapshot.drawId || snapshot.version >= current.version ? snapshot : current);
+      setLoading(false); setError('');
+    }, e => {if (active) {setError(e.message);setLoading(false);}});
+    return () => { active = false; stop(); };
+  }, [client,event.draw?.id,event.round,session.role,session.participantId]);
+  async function start() {
+    const next = await client.startCompetition(event);
+    setCompetition(current => !current || next.version >= current.version ? next : current);
+  }
+  async function command(value:CompetitionCommand) {
+    if (!competition) throw new Error('競賽尚未建立。');
+    const next = await client.competitionCommand(competition,value);
+    setCompetition(current => !current || next.version >= current.version ? next : current);
+  }
+  if (loading) return <div className="panel-card competition-loading" role="status">正在同步競賽紀錄…</div>;
+  return <CompetitionPanel competition={competition} event={event} session={session} onStart={start} onCommand={command} error={error} />;
 }

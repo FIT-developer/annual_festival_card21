@@ -1,4 +1,5 @@
 import { importPKCS8, SignJWT } from 'jose';
+import { applyCompetitionCommand, CompetitionError, createCompetition, normalizeCompetition, parseCompetitionCommand, type Competition } from '../../shared/competition';
 import {
   DRAW_DURATION_MS,
   DRAW_SLOTS,
@@ -446,6 +447,7 @@ export function normalizeEvent(value: unknown, now = Date.now()): EventSnapshot 
     checkedIn,
     draw,
     updatedAt: finiteNumber(raw.updatedAt, now),
+    ...(typeof raw.competitionId === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(raw.competitionId) ? { competitionId: raw.competitionId } : {}),
   };
 }
 
@@ -863,9 +865,61 @@ class AnnualFestivalService {
     const expectedRound = body.expectedRound as number;
     const event = await this.eventCas((current) => {
       if (current.round !== expectedRound) throw new ApiError('ROUND_CONFLICT', '活動輪次已變更，請重新整理後再試。', 409);
+      if (current.competitionId) throw new ApiError('CONFLICT', '競賽已建立，不能使用分菜重置清除分組。戰績與分組已鎖定。', 409);
       return { ...initialEvent(this.serverTime()), round: current.round + 1, updatedAt: this.serverTime() };
     });
     return makeResponse({ event, serverTime: this.serverTime() }, 200, request, this.env);
+  }
+
+  private async competition(request: Request, action: 'status' | 'start' | 'command'): Promise<Response> {
+    requireConfigured(this.env);
+    const { session } = await this.authenticate(request);
+    if (action !== 'status' && session.role !== 'host') throw new ApiError('FORBIDDEN', '只有主持人可以操作競賽。', 403);
+    const body = action === 'status' ? null : await readJsonBody(request);
+    const drawId = action === 'status' ? new URL(request.url).searchParams.get('drawId') : body?.drawId;
+    if (typeof drawId !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(drawId)) throw new ApiError('BAD_REQUEST', '請提供有效的分組識別碼。', 400);
+    let event = (await this.eventRead()).value;
+    const assertBinding = (candidate: EventSnapshot) => {
+      if (candidate.draw?.id !== drawId || (body && candidate.round !== body.expectedRound)) throw new ApiError('ROUND_CONFLICT', '分組輪次已變更，請重新整理。', 409);
+    };
+    assertBinding(event);
+    if (action === 'start') {
+      // Claim on the SAME CAS node as reset, before creating separate history.
+      // If creation is interrupted, retry repairs the missing document safely.
+      event = await this.eventCas((current) => {
+        assertBinding(current);
+        if (!current.draw || this.serverTime() < current.draw.revealAt) throw new ApiError('NOT_READY', '分菜揭曉後才能開始競賽。', 409);
+        if (current.competitionId && current.competitionId !== drawId) throw new ApiError('CONFLICT', '競賽已綁定其他分組。', 409);
+        return { ...current, phase: 'REVEALED', competitionId: drawId, updatedAt: this.serverTime() };
+      });
+    }
+    const path = `competitions/${drawId}`;
+    for (let attempt = 0; attempt < CAS_RETRIES; attempt++) {
+      const current = await this.rtdb.read<unknown>(path, true);
+      const competition = normalizeCompetition(current.value);
+      if (current.value != null && !competition) throw new ApiError('CONFLICT', '競賽紀錄格式需要檢查，已保留原資料。', 409);
+      if (competition && (competition.drawId !== drawId || competition.eventRound !== event.round || competition.eventId !== EVENT_ID)) throw new ApiError('CONFLICT', '競賽與分組資料不一致，請聯絡管理者。', 409);
+      if (action === 'status') return makeResponse({ competition, serverTime: this.serverTime() }, 200, request, this.env);
+      let next: Competition;
+      if (action === 'start') {
+        if (competition) return makeResponse({ competition, serverTime: this.serverTime() }, 200, request, this.env);
+        next = createCompetition(event, this.serverTime());
+      } else {
+        if (!competition || event.competitionId !== drawId) throw new ApiError('NOT_READY', '請先建立本輪競賽。', 409);
+        if (!Number.isInteger(body?.expectedVersion)) throw new ApiError('BAD_REQUEST', '請提供競賽版本。', 400);
+        const command = parseCompetitionCommand(body?.command);
+        if (body!.expectedVersion !== competition.version && command.type !== 'submit-round') throw new ApiError('CONFLICT', '競賽資料已更新，請確認最新內容後再提交。', 409);
+        // The engine recognizes an identical saved round before any mutation.
+        // This lets lost-response retries succeed even after another update.
+        const candidate = applyCompetitionCommand(competition, command, this.serverTime());
+        if (candidate === competition || candidate.version === competition.version) return makeResponse({ competition, serverTime: this.serverTime() }, 200, request, this.env);
+        if (body!.expectedVersion !== competition.version) throw new ApiError('CONFLICT', '競賽資料已更新，請確認最新內容後再提交。', 409);
+        next = candidate;
+      }
+      if (new TextEncoder().encode(JSON.stringify(next)).byteLength > 512 * 1024) throw new ApiError('CONFLICT', '競賽紀錄已達容量上限，請保留現有戰績並聯絡管理者。', 409);
+      if (await this.rtdb.write(path, next, current.etag)) return makeResponse({ competition: next, serverTime: this.serverTime() }, 200, request, this.env);
+    }
+    throw new ApiError('CONFLICT', '其他裝置正在更新競賽，請確認最新資料後再試。', 409);
   }
 
   async handle(request: Request): Promise<Response> {
@@ -898,10 +952,14 @@ class AnnualFestivalService {
       if (url.pathname === '/api/event/check-in' && request.method === 'POST') return await this.checkIn(request);
       if (url.pathname === '/api/event/draw' && request.method === 'POST') return await this.draw(request);
       if (url.pathname === '/api/event/reset' && request.method === 'POST') return await this.reset(request);
-      const knownPath = ['/api/auth/participant', '/api/auth/host', '/api/session', '/api/event/status', '/api/event/check-in', '/api/event/draw', '/api/event/reset'].includes(url.pathname);
+      if (url.pathname === '/api/competition/status' && request.method === 'GET') return await this.competition(request, 'status');
+      if (url.pathname === '/api/competition/start' && request.method === 'POST') return await this.competition(request, 'start');
+      if (url.pathname === '/api/competition/command' && request.method === 'POST') return await this.competition(request, 'command');
+      const knownPath = ['/api/auth/participant', '/api/auth/host', '/api/session', '/api/event/status', '/api/event/check-in', '/api/event/draw', '/api/event/reset', '/api/competition/status', '/api/competition/start', '/api/competition/command'].includes(url.pathname);
       if (knownPath) return errorResponse(new ApiError('METHOD_NOT_ALLOWED', '此方法不被支援。', 405), request, this.env);
       return errorResponse(new ApiError('NOT_FOUND', '找不到要求的路徑。', 404), request, this.env);
     } catch (error) {
+      if (error instanceof CompetitionError) return errorResponse(new ApiError('CONFLICT', error.message, 409), request, this.env);
       return errorResponse(error, request, this.env);
     }
   }

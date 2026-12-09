@@ -1,13 +1,15 @@
 # 工程部尾牙｜決戰 21 點 × 黑馬逆襲
 
-這是一個給 9 位參加者與 1 位主持人的年末尾牙分組場。正式模式使用 Firebase Authentication + Realtime Database、Cloudflare Workers Free API，以及 GitHub Pages 前端；示範模式只存在於目前瀏覽器的 localStorage，不會連到正式資料。
+這是一個給 9 位參加者與 1 位主持人的年末尾牙活動系統，包含圓桌分組、實體牌電子計分、跨組積分排名、黑馬挑戰與九份固定獎項。正式模式使用 Firebase Authentication + Realtime Database、Cloudflare Workers Free API，以及 GitHub Pages 前端；示範模式只存在於目前瀏覽器的 localStorage，不會連到正式資料。
 
 本專案刻意不使用 Firebase Cloud Functions、Cloud Run、Firestore、Cloud Storage 或其他付費服務。Firebase 必須維持 Spark；Cloudflare Worker 必須維持 Free。`scripts/validate-free.mjs` 只檢查 repository 內的設定，Firebase/Cloudflare 帳戶方案仍要在控制台確認。
+
+競賽操作、牌面更正與資料鎖定請看 [v2.2 競賽操作說明](docs/competition-v2.2.md)。
 
 ## 需求
 
 - Node.js 24.12 以上與 npm
-- Firebase CLI（只用於登入/查看專案；初始化腳本使用本機 Firebase Admin SDK）
+- Firebase CLI（登入、查看專案及單獨發布 Database Rules；初始化腳本使用本機 Firebase Admin SDK）
 - Wrangler 4 與 Cloudflare 帳戶
 - GitHub repository 的 Pages 權限
 

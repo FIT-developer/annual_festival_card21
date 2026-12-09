@@ -1,15 +1,39 @@
 import { describe, expect, it } from 'vitest';
 import { exportPKCS8, exportSPKI, generateKeyPair, importSPKI, jwtVerify } from 'jose';
 import { createApp, deriveOpaquePassword, shuffleAssignments, type WorkerEnv } from '../worker/src';
+import type { Competition, CompetitionCommand } from '../shared/competition';
 import { DRAW_SLOTS, PARTICIPANTS, type EventSnapshot } from '../shared/domain';
 
 type FakeRecord = Record<string, unknown>;
 
+/** Match Firebase REST's omitted null nodes and dense numeric-key arrays. */
+function firebaseJson(value: unknown): unknown {
+  if (value === null || value === undefined) return null;
+  if (Array.isArray(value)) {
+    const items = value.map(firebaseJson);
+    while (items.length && items.at(-1) === null) items.pop();
+    return items.length ? items : null;
+  }
+  if (typeof value !== 'object') return value;
+  const entries = Object.entries(value).map(([key,item]) => [key,firebaseJson(item)] as const).filter(([,item])=>item!==null);
+  if (!entries.length) return null;
+  if (entries.every(([key])=>/^(0|[1-9]\d*)$/.test(key))) {
+    const max = Math.max(...entries.map(([key])=>Number(key)));
+    if (max < entries.length * 2) {
+      const items: unknown[] = Array(max+1).fill(null);
+      for (const [key,item] of entries) items[Number(key)] = item;
+      return items;
+    }
+  }
+  return Object.fromEntries(entries);
+}
+
 class FakeFirebase {
   event: unknown = null;
-  private version = 0;
+  private versions = new Map<string, number>();
   readonly users = new Map<string, string>();
   readonly rateLimits = new Map<string, unknown>();
+  readonly competitions = new Map<string, unknown>();
 
   async fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
     const url = String(input);
@@ -33,18 +57,21 @@ class FakeFirebase {
     if (!url.includes('https://test-rtdb/')) throw new Error(`unexpected upstream URL ${url}`);
     const path = new URL(url).pathname.replace(/^\//, '').replace(/\.json$/, '');
     const isRate = path.startsWith('private/rateLimits/');
-    const value = isRate ? this.rateLimits.get(path) ?? null : this.event;
-    const headers = new Headers({ ETag: `"${this.version}"` });
+    const isCompetition = path.startsWith('competitions/');
+    const value = isRate ? this.rateLimits.get(path) ?? null : isCompetition ? this.competitions.get(path) ?? null : this.event;
+    const version = this.versions.get(path) ?? 0;
+    const headers = new Headers({ ETag: `"${version}"` });
     if (init?.method === 'PUT') {
       const requested = new Headers(init.headers).get('if-match');
-      if (requested !== `"${this.version}"`) return new Response(null, { status: 412 });
+      if (requested !== `"${version}"`) return new Response(null, { status: 412 });
       const written = JSON.parse(String(init.body));
       if (isRate) this.rateLimits.set(path, written);
+      else if (isCompetition) this.competitions.set(path, written);
       else this.event = written;
-      this.version += 1;
+      this.versions.set(path, version + 1);
       return new Response(JSON.stringify(written), { headers: { 'content-type': 'application/json' } });
     }
-    return new Response(JSON.stringify(value), { headers });
+    return new Response(JSON.stringify(isCompetition ? firebaseJson(value) : value), { headers });
   }
 }
 
@@ -221,5 +248,87 @@ describe('annual festival Worker', () => {
     const assignments = shuffleAssignments({ randomBytes: (length) => new Uint8Array(length).fill(7) });
     expect(Object.values(assignments).sort()).toEqual([...DRAW_SLOTS].sort());
     expect(Object.keys(assignments)).toEqual(PARTICIPANTS.map((participant) => participant.id));
+  });
+});
+
+
+describe('competition Worker integration', () => {
+  async function ready() {
+    const test = setup();
+    test.firebase.users.set('id-token:host-main', 'host-main');
+    test.firebase.users.set('id-token:participant-jacky', 'participant-jacky');
+    test.firebase.event = {
+      id: 'annual-festival', title: 'test', round: 1, phase: 'REVEALED', updatedAt: 1,
+      checkedIn: Object.fromEntries(PARTICIPANTS.map(p => [p.id, { checkedInAt: 1 }])),
+      draw: { id: 'draw-test', assignments: Object.fromEntries(PARTICIPANTS.map((p,i) => [p.id,DRAW_SLOTS[i]])), startedAt: 0, revealAt: 1 },
+    };
+    const post = (path: string, value: unknown, participant = false) => test.app.fetch(test.postJson(path, value, { authorization: `Bearer id-token:${participant ? 'participant-jacky' : 'host-main'}` }));
+    const start = () => post('/api/competition/start', { drawId: 'draw-test', expectedRound: 1 });
+    const command = (competition: Competition, cmd: CompetitionCommand) => post('/api/competition/command', { drawId: competition.drawId, expectedRound: 1, expectedVersion: competition.version, command: cmd });
+    return { ...test, post, start, command };
+  }
+
+  it('restricts writes to hosts, binds exactly one competition and blocks ordinary reset', async () => {
+    const t = await ready();
+    expect((await t.post('/api/competition/start', { drawId:'draw-test', expectedRound:1 }, true)).status).toBe(403);
+    const responses = await Promise.all([t.start(), t.start()]);
+    expect(responses.map(r=>r.status)).toEqual([200,200]);
+    const a = await responses[0].json() as {competition: Competition};
+    const b = await responses[1].json() as {competition: Competition};
+    expect(a.competition).toEqual(b.competition);
+    expect(t.firebase.competitions.size).toBe(1);
+    expect((t.firebase.event as EventSnapshot).competitionId).toBe('draw-test');
+    expect((await t.post('/api/event/reset',{confirm:'RESET',expectedRound:1})).status).toBe(409);
+    expect((await t.post('/api/competition/command', { drawId:'draw-test', expectedRound:1, expectedVersion:0,command:{type:'start-next'} }, true)).status).toBe(403);
+    const read = await t.app.fetch(t.request('/api/competition/status?drawId=draw-test', {headers:{authorization:'Bearer id-token:participant-jacky'}}));
+    expect(read.status).toBe(200);
+  });
+
+  it('serializes competing writes, rejects stale versions and repairs a missing creation after claim', async () => {
+    const t = await ready();
+    (t.firebase.event as EventSnapshot).competitionId = 'draw-test';
+    const initial = await (await t.start()).json() as {competition:Competition};
+    const cmd: CompetitionCommand = {type:'start-next'};
+    const results = await Promise.all([t.command(initial.competition,cmd),t.command(initial.competition,cmd)]);
+    expect(results.filter(r=>r.status===200)).toHaveLength(1);
+    expect(results.filter(r=>r.status===409)).toHaveLength(1);
+    expect((t.firebase.competitions.get('competitions/draw-test') as Competition).version).toBe(initial.competition.version+1);
+    expect((await t.post('/api/competition/start',{drawId:'draw-test',expectedRound:2})).status).toBe(409);
+  });
+
+  it('saves a terminal round once across concurrent retries and ignores client score claims', async () => {
+    const t = await ready();
+    const initial = await (await t.start()).json() as {competition:Competition};
+    const active = await (await t.command(initial.competition, {type:'start-next'})).json() as {competition:Competition};
+    const matchId = active.competition.activeMatchId!;
+    const cmd: CompetitionCommand & {scores:[number,number]} = {type:'submit-round',matchId,roundNumber:1,requestId:'round-save-1',scores:[999,999],cards:[
+      {rank:'K',suit:'spades'},{rank:'2',suit:'spades'},
+      {rank:'A',suit:'clubs'},{rank:'3',suit:'clubs'},
+    ]};
+    const responses = await Promise.all([t.command(active.competition,cmd),t.command(active.competition,cmd)]);
+    expect(responses.map(r=>r.status)).toEqual([200,200]);
+    const saved = (await responses[0].json() as {competition:Competition}).competition;
+    expect(saved.matches[matchId].totals).toEqual([24,0]);
+    expect(Object.keys(saved.matches[matchId].rounds)).toHaveLength(1);
+    const nextMatch = await (await t.command(saved,{type:'start-next'})).json() as {competition:Competition};
+    const replay = await t.command(active.competition,cmd);
+    expect(replay.status).toBe(200);
+    expect((await replay.json() as {competition:Competition}).competition.version).toBe(nextMatch.competition.version);
+    const changed = {...cmd,cards:[{rank:'Q',suit:'spades'},...cmd.cards.slice(1)]} as CompetitionCommand;
+    expect((await t.command(active.competition,changed)).status).toBe(409);
+  });
+
+  it('cannot race a reset into leaving a competition bound to a different draw', async () => {
+    const t = await ready();
+    const [start,reset] = await Promise.all([t.start(), t.post('/api/event/reset',{confirm:'RESET',expectedRound:1})]);
+    expect([start.status,reset.status].sort()).toEqual([200,409]);
+    const event = t.firebase.event as EventSnapshot;
+    if (start.status === 200) {
+      expect(event.competitionId).toBe('draw-test');
+      expect(event.round).toBe(1);
+    } else {
+      expect(event.draw).toBeNull();
+      expect(t.firebase.competitions.size).toBe(0);
+    }
   });
 });
