@@ -1089,6 +1089,9 @@ function HorseChallengeResult({
       <span>
         <b>已公開抽牌：第 {horseRankLabel(challenge.rank)} 名</b>
         <small>
+          勝利第 {challenge.rank} 名・失敗第 {challenge.rank + 1} 名
+        </small>
+        <small>
           第 {challenge.cardIndex === undefined ? '—' : challenge.cardIndex + 1} 張・挑戰{' '}
           {targetName}・{time}
         </small>

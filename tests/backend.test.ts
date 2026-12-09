@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { exportPKCS8, exportSPKI, generateKeyPair, importSPKI, jwtVerify } from 'jose';
 import { createApp, deriveOpaquePassword, shuffleAssignments, type WorkerEnv } from '../worker/src';
-import type { Competition, CompetitionCommand } from '../shared/competition';
+import {
+  applyCompetitionCommand,
+  createCompetition,
+  type Card,
+  type Competition,
+  type CompetitionCommand,
+} from '../shared/competition';
+import { createOnlineGame } from '../shared/online-game';
 import { DRAW_SLOTS, PARTICIPANTS, type EventSnapshot } from '../shared/domain';
 
 type FakeRecord = Record<string, unknown>;
@@ -15,13 +22,15 @@ function firebaseJson(value: unknown): unknown {
     return items.length ? items : null;
   }
   if (typeof value !== 'object') return value;
-  const entries = Object.entries(value).map(([key,item]) => [key,firebaseJson(item)] as const).filter(([,item])=>item!==null);
+  const entries = Object.entries(value)
+    .map(([key, item]) => [key, firebaseJson(item)] as const)
+    .filter(([, item]) => item !== null);
   if (!entries.length) return null;
-  if (entries.every(([key])=>/^(0|[1-9]\d*)$/.test(key))) {
-    const max = Math.max(...entries.map(([key])=>Number(key)));
+  if (entries.every(([key]) => /^(0|[1-9]\d*)$/.test(key))) {
+    const max = Math.max(...entries.map(([key]) => Number(key)));
     if (max < entries.length * 2) {
-      const items: unknown[] = Array(max+1).fill(null);
-      for (const [key,item] of entries) items[Number(key)] = item;
+      const items: unknown[] = Array(max + 1).fill(null);
+      for (const [key, item] of entries) items[Number(key)] = item;
       return items;
     }
   }
@@ -46,7 +55,8 @@ class FakeFirebase {
       const body = JSON.parse(String(init?.body)) as FakeRecord;
       const email = String(body.email);
       const uid = email.split('@')[0];
-      if (!uid || String(body.password).length < 6) return Response.json({ error: { message: 'INVALID_PASSWORD' } }, { status: 400 });
+      if (!uid || String(body.password).length < 6)
+        return Response.json({ error: { message: 'INVALID_PASSWORD' } }, { status: 400 });
       const idToken = `id-token:${uid}`;
       this.users.set(idToken, uid);
       return Response.json({ localId: uid, idToken });
@@ -54,7 +64,9 @@ class FakeFirebase {
     if (url.includes('/accounts:lookup')) {
       const body = JSON.parse(String(init?.body)) as FakeRecord;
       const uid = this.users.get(String(body.idToken));
-      return uid ? Response.json({ users: [{ localId: uid, disabled: false }] }) : Response.json({ error: { message: 'INVALID_ID_TOKEN' } }, { status: 400 });
+      return uid
+        ? Response.json({ users: [{ localId: uid, disabled: false }] })
+        : Response.json({ error: { message: 'INVALID_ID_TOKEN' } }, { status: 400 });
     }
     if (!url.includes('https://test-rtdb/')) throw new Error(`unexpected upstream URL ${url}`);
     const path = new URL(url).pathname.replace(/^\//, '').replace(/\.json$/, '');
@@ -62,11 +74,11 @@ class FakeFirebase {
     const isCompetition = path.startsWith('competitions/');
     const isOnlineGame = path.startsWith('private/onlineGames/');
     const value = isRate
-      ? this.rateLimits.get(path) ?? null
+      ? (this.rateLimits.get(path) ?? null)
       : isCompetition
-        ? this.competitions.get(path) ?? null
+        ? (this.competitions.get(path) ?? null)
         : isOnlineGame
-          ? this.onlineGames.get(path) ?? null
+          ? (this.onlineGames.get(path) ?? null)
           : this.event;
     const version = this.versions.get(path) ?? 0;
     const headers = new Headers({ ETag: `"${version}"` });
@@ -83,9 +95,14 @@ class FakeFirebase {
       else if (isOnlineGame) this.onlineGames.set(path, written);
       else this.event = written;
       this.versions.set(path, version + 1);
-      return new Response(JSON.stringify(written), { headers: { 'content-type': 'application/json' } });
+      return new Response(JSON.stringify(written), {
+        headers: { 'content-type': 'application/json' },
+      });
     }
-    return new Response(JSON.stringify(isCompetition || isOnlineGame ? firebaseJson(value) : value), { headers });
+    return new Response(
+      JSON.stringify(isCompetition || isOnlineGame ? firebaseJson(value) : value),
+      { headers },
+    );
   }
 }
 
@@ -108,16 +125,27 @@ function setup() {
     mintCustomToken: async (uid) => `custom:${uid}`,
     randomBytes: (length) => new Uint8Array(length).fill(1),
   });
-  const request = (path: string, init: RequestInit = {}) => new Request(`https://worker.test${path}`, {
-    ...init,
-    headers: { Origin: 'https://test.example', ...(init.headers ?? {}) },
-  });
-  const postJson = (path: string, value: unknown, headers: Record<string, string> = {}) => request(path, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', ...headers },
-    body: JSON.stringify(value),
-  });
-  return { firebase, env, app, request, postJson, advance: (ms: number) => { clock += ms; } };
+  const request = (path: string, init: RequestInit = {}) =>
+    new Request(`https://worker.test${path}`, {
+      ...init,
+      headers: { Origin: 'https://test.example', ...(init.headers ?? {}) },
+    });
+  const postJson = (path: string, value: unknown, headers: Record<string, string> = {}) =>
+    request(path, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...headers },
+      body: JSON.stringify(value),
+    });
+  return {
+    firebase,
+    env,
+    app,
+    request,
+    postJson,
+    advance: (ms: number) => {
+      clock += ms;
+    },
+  };
 }
 
 async function json(response: Response): Promise<FakeRecord> {
@@ -136,21 +164,32 @@ describe('annual festival Worker', () => {
 
   it('rejects a participant trying to draw and refuses draw before all check-ins', async () => {
     const { app, postJson } = setup();
-    const login = await app.fetch(postJson('/api/auth/participant', { participantId: 'jacky', credential: '0123' }));
+    const login = await app.fetch(
+      postJson('/api/auth/participant', { participantId: 'jacky', credential: '0123' }),
+    );
     const token = String((await json(login)).customToken).replace('custom:', 'id-token:');
-    const denied = await app.fetch(postJson('/api/event/draw', {}, { authorization: `Bearer ${token}` }));
+    const denied = await app.fetch(
+      postJson('/api/event/draw', {}, { authorization: `Bearer ${token}` }),
+    );
     expect(denied.status).toBe(403);
 
     const hostLogin = await app.fetch(postJson('/api/auth/host', { credential: 'host0123' }));
     const hostToken = String((await json(hostLogin)).customToken).replace('custom:', 'id-token:');
-    const notReady = await app.fetch(postJson('/api/event/draw', {}, { authorization: `Bearer ${hostToken}` }));
+    const notReady = await app.fetch(
+      postJson('/api/event/draw', {}, { authorization: `Bearer ${hostToken}` }),
+    );
     expect(notReady.status).toBe(409);
   });
 
   it('marks check-in idempotently and transitions to READY at nine participants', async () => {
     const test = setup();
     for (const participant of PARTICIPANTS) {
-      const login = await test.app.fetch(test.postJson('/api/auth/participant', { participantId: participant.id, credential: '0123' }));
+      const login = await test.app.fetch(
+        test.postJson('/api/auth/participant', {
+          participantId: participant.id,
+          credential: '0123',
+        }),
+      );
       expect(login.status).toBe(200);
     }
     const event = test.firebase.event as EventSnapshot;
@@ -158,7 +197,9 @@ describe('annual festival Worker', () => {
     expect(Object.keys(event.checkedIn)).toHaveLength(9);
 
     const token = 'id-token:participant-jacky';
-    const duplicate = await test.app.fetch(test.postJson('/api/event/check-in', {}, { authorization: `Bearer ${token}` }));
+    const duplicate = await test.app.fetch(
+      test.postJson('/api/event/check-in', {}, { authorization: `Bearer ${token}` }),
+    );
     expect(duplicate.status).toBe(200);
     expect(Object.keys((test.firebase.event as EventSnapshot).checkedIn)).toHaveLength(9);
   });
@@ -166,17 +207,34 @@ describe('annual festival Worker', () => {
   it('keeps shared-IP headroom for all participants, host, and a retry', async () => {
     const test = setup();
     for (const participant of PARTICIPANTS) {
-      const response = await test.app.fetch(test.postJson('/api/auth/participant', { participantId: participant.id, credential: '0123' }));
+      const response = await test.app.fetch(
+        test.postJson('/api/auth/participant', {
+          participantId: participant.id,
+          credential: '0123',
+        }),
+      );
       expect(response.status).toBe(200);
     }
-    expect((await test.app.fetch(test.postJson('/api/auth/host', { credential: 'host0123' }))).status).toBe(200);
-    expect((await test.app.fetch(test.postJson('/api/auth/participant', { participantId: 'jacky', credential: '0123' }))).status).toBe(200);
+    expect(
+      (await test.app.fetch(test.postJson('/api/auth/host', { credential: 'host0123' }))).status,
+    ).toBe(200);
+    expect(
+      (
+        await test.app.fetch(
+          test.postJson('/api/auth/participant', { participantId: 'jacky', credential: '0123' }),
+        )
+      ).status,
+    ).toBe(200);
   });
 
   it('binds the native global fetch before calling it through Worker clients', async () => {
     const test = setup();
     const originalFetch = globalThis.fetch;
-    const nativeLikeFetch = function nativeLikeFetch(this: unknown, input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+    const nativeLikeFetch = function nativeLikeFetch(
+      this: unknown,
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ): Promise<Response> {
       if (this !== globalThis) throw new TypeError('Illegal invocation');
       return test.firebase.fetch(input, init);
     };
@@ -186,7 +244,9 @@ describe('annual festival Worker', () => {
         adminAccessToken: async () => 'admin-token',
         mintCustomToken: async (uid) => `custom:${uid}`,
       });
-      const response = await app.fetch(test.postJson('/api/auth/participant', { participantId: 'jacky', credential: '0123' }));
+      const response = await app.fetch(
+        test.postJson('/api/auth/participant', { participantId: 'jacky', credential: '0123' }),
+      );
       expect(response.status).toBe(200);
     } finally {
       globalThis.fetch = originalFetch;
@@ -196,7 +256,12 @@ describe('annual festival Worker', () => {
   it('performs exactly one race-safe draw and preserves assignment counts', async () => {
     const test = setup();
     for (const participant of PARTICIPANTS) {
-      await test.app.fetch(test.postJson('/api/auth/participant', { participantId: participant.id, credential: '0123' }));
+      await test.app.fetch(
+        test.postJson('/api/auth/participant', {
+          participantId: participant.id,
+          credential: '0123',
+        }),
+      );
     }
     const host = 'Bearer id-token:host-main';
     // The fake identity lookup accepts the deterministic token after a host login.
@@ -219,17 +284,27 @@ describe('annual festival Worker', () => {
     const test = setup();
     await test.app.fetch(test.postJson('/api/auth/host', { credential: 'host0123' }));
     const host = { authorization: 'Bearer id-token:host-main' };
-    const reset = await test.app.fetch(test.postJson('/api/event/reset', { confirm: 'RESET', expectedRound: 1 }, host));
+    const reset = await test.app.fetch(
+      test.postJson('/api/event/reset', { confirm: 'RESET', expectedRound: 1 }, host),
+    );
     expect(reset.status).toBe(200);
     expect((test.firebase.event as EventSnapshot).round).toBe(2);
-    const stale = await test.app.fetch(test.postJson('/api/event/reset', { confirm: 'RESET', expectedRound: 1 }, host));
+    const stale = await test.app.fetch(
+      test.postJson('/api/event/reset', { confirm: 'RESET', expectedRound: 1 }, host),
+    );
     expect(stale.status).toBe(409);
     expect((await json(stale)).error).toMatchObject({ code: 'ROUND_CONFLICT' });
   });
 
   it('rate limits the account/IP bucket before unbounded Firebase password attempts', async () => {
     const test = setup();
-    const requests = await Promise.all(Array.from({ length: 6 }, () => test.app.fetch(test.postJson('/api/auth/participant', { participantId: 'jacky', credential: '0000' }))));
+    const requests = await Promise.all(
+      Array.from({ length: 6 }, () =>
+        test.app.fetch(
+          test.postJson('/api/auth/participant', { participantId: 'jacky', credential: '0000' }),
+        ),
+      ),
+    );
     expect(requests.filter((response) => response.status === 200)).toHaveLength(5);
     expect(requests.some((response) => response.status === 429)).toBe(true);
   });
@@ -244,14 +319,21 @@ describe('annual festival Worker', () => {
       fetch: test.firebase.fetch.bind(test.firebase),
       adminAccessToken: async () => 'admin-token',
     });
-    const response = await app.fetch(test.postJson('/api/auth/participant', { participantId: 'jacky', credential: '0123' }));
+    const response = await app.fetch(
+      test.postJson('/api/auth/participant', { participantId: 'jacky', credential: '0123' }),
+    );
     expect(response.status).toBe(200);
     const body = await json(response);
-    const verified = await jwtVerify(String(body.customToken), await importSPKI(publicPem, 'RS256'), {
-      algorithms: ['RS256'],
-      audience: 'https://identitytoolkit.googleapis.com/google.identity.identitytoolkit.v1.IdentityToolkit',
-      issuer: test.env.FIREBASE_CLIENT_EMAIL,
-    });
+    const verified = await jwtVerify(
+      String(body.customToken),
+      await importSPKI(publicPem, 'RS256'),
+      {
+        algorithms: ['RS256'],
+        audience:
+          'https://identitytoolkit.googleapis.com/google.identity.identitytoolkit.v1.IdentityToolkit',
+        issuer: test.env.FIREBASE_CLIENT_EMAIL,
+      },
+    );
     expect(verified.payload.uid).toBe('participant-jacky');
     expect(verified.payload.claims).toEqual({ role: 'participant', participantId: 'jacky' });
     expect(verified.payload.role).toBeUndefined();
@@ -259,12 +341,13 @@ describe('annual festival Worker', () => {
   });
 
   it('uses rejection-sampled Fisher-Yates output with the exact slot multiset', () => {
-    const assignments = shuffleAssignments({ randomBytes: (length) => new Uint8Array(length).fill(7) });
+    const assignments = shuffleAssignments({
+      randomBytes: (length) => new Uint8Array(length).fill(7),
+    });
     expect(Object.values(assignments).sort()).toEqual([...DRAW_SLOTS].sort());
     expect(Object.keys(assignments)).toEqual(PARTICIPANTS.map((participant) => participant.id));
   });
 });
-
 
 describe('competition Worker integration', () => {
   async function ready() {
@@ -273,135 +356,498 @@ describe('competition Worker integration', () => {
     test.firebase.users.set('id-token:participant-jacky', 'participant-jacky');
     test.firebase.users.set('id-token:participant-brian', 'participant-brian');
     test.firebase.event = {
-      id: 'annual-festival', title: 'test', round: 1, phase: 'REVEALED', updatedAt: 1,
-      checkedIn: Object.fromEntries(PARTICIPANTS.map(p => [p.id, { checkedInAt: 1 }])),
-      draw: { id: 'draw-test', assignments: Object.fromEntries(PARTICIPANTS.map((p,i) => [p.id,DRAW_SLOTS[i]])), startedAt: 0, revealAt: 1 },
+      id: 'annual-festival',
+      title: 'test',
+      round: 1,
+      phase: 'REVEALED',
+      updatedAt: 1,
+      checkedIn: Object.fromEntries(PARTICIPANTS.map((p) => [p.id, { checkedInAt: 1 }])),
+      draw: {
+        id: 'draw-test',
+        assignments: Object.fromEntries(PARTICIPANTS.map((p, i) => [p.id, DRAW_SLOTS[i]])),
+        startedAt: 0,
+        revealAt: 1,
+      },
     };
-    const post = (path: string, value: unknown, participant = false) => test.app.fetch(test.postJson(path, value, { authorization: `Bearer id-token:${participant ? 'participant-jacky' : 'host-main'}` }));
-    const postAs = (path: string, value: unknown, uid: 'jacky' | 'brian') => test.app.fetch(test.postJson(path, value, { authorization: `Bearer id-token:participant-${uid}` }));
+    const post = (path: string, value: unknown, participant = false) =>
+      test.app.fetch(
+        test.postJson(path, value, {
+          authorization: `Bearer id-token:${participant ? 'participant-jacky' : 'host-main'}`,
+        }),
+      );
+    const postAs = (path: string, value: unknown, uid: 'jacky' | 'brian') =>
+      test.app.fetch(
+        test.postJson(path, value, { authorization: `Bearer id-token:participant-${uid}` }),
+      );
     const start = () => post('/api/competition/start', { drawId: 'draw-test', expectedRound: 1 });
-    const command = (competition: Competition, cmd: CompetitionCommand) => post('/api/competition/command', { drawId: competition.drawId, expectedRound: 1, expectedVersion: competition.version, command: cmd });
+    const command = (competition: Competition, cmd: CompetitionCommand) =>
+      post('/api/competition/command', {
+        drawId: competition.drawId,
+        expectedRound: 1,
+        expectedVersion: competition.version,
+        command: cmd,
+      });
     return { ...test, post, postAs, start, command };
   }
 
   it('restricts writes to hosts, binds exactly one competition and blocks ordinary reset', async () => {
     const t = await ready();
-    expect((await t.post('/api/competition/start', { drawId:'draw-test', expectedRound:1 }, true)).status).toBe(403);
+    expect(
+      (await t.post('/api/competition/start', { drawId: 'draw-test', expectedRound: 1 }, true))
+        .status,
+    ).toBe(403);
     const responses = await Promise.all([t.start(), t.start()]);
-    expect(responses.map(r=>r.status)).toEqual([200,200]);
-    const a = await responses[0].json() as {competition: Competition};
-    const b = await responses[1].json() as {competition: Competition};
+    expect(responses.map((r) => r.status)).toEqual([200, 200]);
+    const a = (await responses[0].json()) as { competition: Competition };
+    const b = (await responses[1].json()) as { competition: Competition };
     expect(a.competition).toEqual(b.competition);
     expect(t.firebase.competitions.size).toBe(1);
     expect((t.firebase.event as EventSnapshot).competitionId).toBe('draw-test');
-    expect((await t.post('/api/event/reset',{confirm:'RESET',expectedRound:1})).status).toBe(409);
-    expect((await t.post('/api/competition/command', { drawId:'draw-test', expectedRound:1, expectedVersion:0,command:{type:'start-next'} }, true)).status).toBe(403);
-    const read = await t.app.fetch(t.request('/api/competition/status?drawId=draw-test', {headers:{authorization:'Bearer id-token:participant-jacky'}}));
+    expect((await t.post('/api/event/reset', { confirm: 'RESET', expectedRound: 1 })).status).toBe(
+      409,
+    );
+    expect(
+      (
+        await t.post(
+          '/api/competition/command',
+          {
+            drawId: 'draw-test',
+            expectedRound: 1,
+            expectedVersion: 0,
+            command: { type: 'start-next' },
+          },
+          true,
+        )
+      ).status,
+    ).toBe(403);
+    const read = await t.app.fetch(
+      t.request('/api/competition/status?drawId=draw-test', {
+        headers: { authorization: 'Bearer id-token:participant-jacky' },
+      }),
+    );
     expect(read.status).toBe(200);
   });
 
   it('serializes competing writes, rejects stale versions and repairs a missing creation after claim', async () => {
     const t = await ready();
     (t.firebase.event as EventSnapshot).competitionId = 'draw-test';
-    const initial = await (await t.start()).json() as {competition:Competition};
-    const cmd: CompetitionCommand = {type:'start-next'};
-    const results = await Promise.all([t.command(initial.competition,cmd),t.command(initial.competition,cmd)]);
-    expect(results.filter(r=>r.status===200)).toHaveLength(1);
-    expect(results.filter(r=>r.status===409)).toHaveLength(1);
-    expect((t.firebase.competitions.get('competitions/draw-test') as Competition).version).toBe(initial.competition.version+1);
-    expect((await t.post('/api/competition/start',{drawId:'draw-test',expectedRound:2})).status).toBe(409);
+    const initial = (await (await t.start()).json()) as { competition: Competition };
+    const cmd: CompetitionCommand = { type: 'start-next' };
+    const results = await Promise.all([
+      t.command(initial.competition, cmd),
+      t.command(initial.competition, cmd),
+    ]);
+    expect(results.filter((r) => r.status === 200)).toHaveLength(1);
+    expect(results.filter((r) => r.status === 409)).toHaveLength(1);
+    expect((t.firebase.competitions.get('competitions/draw-test') as Competition).version).toBe(
+      initial.competition.version + 1,
+    );
+    expect(
+      (await t.post('/api/competition/start', { drawId: 'draw-test', expectedRound: 2 })).status,
+    ).toBe(409);
   });
 
   it('rejects superseded manual round commands at the Worker boundary', async () => {
     const t = await ready();
-    const initial = await (await t.start()).json() as {competition:Competition};
-    const active = await (await t.command(initial.competition, {type:'start-next'})).json() as {competition:Competition};
+    const initial = (await (await t.start()).json()) as { competition: Competition };
+    const active = (await (
+      await t.command(initial.competition, { type: 'start-next' })
+    ).json()) as { competition: Competition };
     const matchId = active.competition.activeMatchId!;
-    const cmd: CompetitionCommand & {scores:[number,number]} = {type:'submit-round',matchId,roundNumber:1,requestId:'round-save-1',scores:[999,999],cards:[
-      {rank:'K',suit:'spades'},{rank:'2',suit:'spades'},
-      {rank:'A',suit:'clubs'},{rank:'3',suit:'clubs'},
-    ]};
-    const responses = await Promise.all([t.command(active.competition,cmd),t.command(active.competition,cmd)]);
-    expect(responses.map(r=>r.status)).toEqual([400,400]);
-    const privateGame = t.firebase.onlineGames.get('private/onlineGames/draw-test') as {competition:Competition};
+    const cmd: CompetitionCommand & { scores: [number, number] } = {
+      type: 'submit-round',
+      matchId,
+      roundNumber: 1,
+      requestId: 'round-save-1',
+      scores: [999, 999],
+      cards: [
+        { rank: 'K', suit: 'spades' },
+        { rank: '2', suit: 'spades' },
+        { rank: 'A', suit: 'clubs' },
+        { rank: '3', suit: 'clubs' },
+      ],
+    };
+    const responses = await Promise.all([
+      t.command(active.competition, cmd),
+      t.command(active.competition, cmd),
+    ]);
+    expect(responses.map((r) => r.status)).toEqual([400, 400]);
+    const privateGame = t.firebase.onlineGames.get('private/onlineGames/draw-test') as {
+      competition: Competition;
+    };
     expect(privateGame.competition.version).toBe(active.competition.version);
     expect(privateGame.competition.matches[matchId].rounds).toEqual({});
   });
 
   it('keeps hands private and merges concurrent participant choices into one score', async () => {
     const t = await ready();
-    const initial = await (await t.start()).json() as {competition:Competition};
-    const active = await (await t.command(initial.competition, {type:'start-next'})).json() as {competition:Competition};
+    const initial = (await (await t.start()).json()) as { competition: Competition };
+    const active = (await (
+      await t.command(initial.competition, { type: 'start-next' })
+    ).json()) as { competition: Competition };
     const matchId = active.competition.activeMatchId!;
     const dealt = await t.post('/api/competition/deal', {
-      drawId: 'draw-test', expectedRound: 1, expectedVersion: active.competition.version,
-      matchId, roundNumber: 1, requestId: 'deal-1',
+      drawId: 'draw-test',
+      expectedRound: 1,
+      expectedVersion: active.competition.version,
+      matchId,
+      roundNumber: 1,
+      requestId: 'deal-1',
     });
     expect(dealt.status).toBe(200);
-    const dealtBody = await dealt.json() as {competition:Competition};
+    const dealtBody = (await dealt.json()) as { competition: Competition };
     expect(dealtBody.competition.onlineRound?.phase).toBe('SELECTING');
-    expect(JSON.stringify(dealtBody.competition)).not.toMatch(/hands|decks|choices|privateHorseDeck/);
+    expect(JSON.stringify(dealtBody.competition)).not.toMatch(
+      /hands|decks|choices|privateHorseDeck/,
+    );
 
-    const hostHand = await t.app.fetch(t.request('/api/competition/hand?drawId=draw-test', {headers:{authorization:'Bearer id-token:host-main'}}));
+    const hostHand = await t.app.fetch(
+      t.request('/api/competition/hand?drawId=draw-test', {
+        headers: { authorization: 'Bearer id-token:host-main' },
+      }),
+    );
     expect(hostHand.status).toBe(200);
-    expect((await hostHand.json() as {hand: unknown}).hand).toBeNull();
-    const jackyHand = await t.app.fetch(t.request('/api/competition/hand?drawId=draw-test', {headers:{authorization:'Bearer id-token:participant-jacky'}}));
-    const brianHand = await t.app.fetch(t.request('/api/competition/hand?drawId=draw-test', {headers:{authorization:'Bearer id-token:participant-brian'}}));
-    expect((await jackyHand.json() as {hand: unknown}).hand).toMatchObject({roundId:`${matchId}:1`, cards:[{},{}]});
-    expect((await brianHand.json() as {hand: unknown}).hand).toMatchObject({roundId:`${matchId}:1`, cards:[{},{}]});
+    expect(((await hostHand.json()) as { hand: unknown }).hand).toBeNull();
+    const jackyHand = await t.app.fetch(
+      t.request('/api/competition/hand?drawId=draw-test', {
+        headers: { authorization: 'Bearer id-token:participant-jacky' },
+      }),
+    );
+    const brianHand = await t.app.fetch(
+      t.request('/api/competition/hand?drawId=draw-test', {
+        headers: { authorization: 'Bearer id-token:participant-brian' },
+      }),
+    );
+    expect(((await jackyHand.json()) as { hand: unknown }).hand).toMatchObject({
+      roundId: `${matchId}:1`,
+      cards: [{}, {}],
+    });
+    expect(((await brianHand.json()) as { hand: unknown }).hand).toMatchObject({
+      roundId: `${matchId}:1`,
+      cards: [{}, {}],
+    });
 
-    const chooseBody={drawId:'draw-test',expectedRound:1,roundId:`${matchId}:1`,pointIndex:0};
-    expect((await t.post('/api/competition/choose',chooseBody)).status).toBe(403);
-    expect((await t.postAs('/api/competition/choose',chooseBody,'jacky')).status).toBe(409);
-    expect((await t.post('/api/competition/deal',{
-      drawId:'draw-test',expectedRound:1,expectedVersion:active.competition.version,
-      matchId,roundNumber:1,requestId:'participant-deal',
-    },true)).status).toBe(403);
-    t.firebase.users.set('id-token:participant-berlin','participant-berlin');
-    const outsiderHand=await t.app.fetch(t.request('/api/competition/hand?drawId=draw-test',{headers:{authorization:'Bearer id-token:participant-berlin'}}));
-    expect((await outsiderHand.json() as {hand:unknown}).hand).toBeNull();
+    const chooseBody = {
+      drawId: 'draw-test',
+      expectedRound: 1,
+      roundId: `${matchId}:1`,
+      pointIndex: 0,
+    };
+    expect((await t.post('/api/competition/choose', chooseBody)).status).toBe(403);
+    expect((await t.postAs('/api/competition/choose', chooseBody, 'jacky')).status).toBe(409);
+    expect(
+      (
+        await t.post(
+          '/api/competition/deal',
+          {
+            drawId: 'draw-test',
+            expectedRound: 1,
+            expectedVersion: active.competition.version,
+            matchId,
+            roundNumber: 1,
+            requestId: 'participant-deal',
+          },
+          true,
+        )
+      ).status,
+    ).toBe(403);
+    t.firebase.users.set('id-token:participant-berlin', 'participant-berlin');
+    const outsiderHand = await t.app.fetch(
+      t.request('/api/competition/hand?drawId=draw-test', {
+        headers: { authorization: 'Bearer id-token:participant-berlin' },
+      }),
+    );
+    expect(((await outsiderHand.json()) as { hand: unknown }).hand).toBeNull();
 
     t.advance(2200);
     const [first, second] = await Promise.all([
-      t.postAs('/api/competition/choose', {drawId:'draw-test',expectedRound:1,roundId:`${matchId}:1`,pointIndex:0}, 'jacky'),
-      t.postAs('/api/competition/choose', {drawId:'draw-test',expectedRound:1,roundId:`${matchId}:1`,pointIndex:1,participantId:'jacky'}, 'brian'),
+      t.postAs(
+        '/api/competition/choose',
+        { drawId: 'draw-test', expectedRound: 1, roundId: `${matchId}:1`, pointIndex: 0 },
+        'jacky',
+      ),
+      t.postAs(
+        '/api/competition/choose',
+        {
+          drawId: 'draw-test',
+          expectedRound: 1,
+          roundId: `${matchId}:1`,
+          pointIndex: 1,
+          participantId: 'jacky',
+        },
+        'brian',
+      ),
     ]);
     expect(first.status).toBe(200);
     expect(second.status).toBe(200);
-    const saved = (await second.json() as {competition:Competition}).competition;
+    const saved = ((await second.json()) as { competition: Competition }).competition;
     expect(saved.onlineRound?.phase).toBe('REVEALED');
     expect(Object.keys(saved.matches[matchId].rounds)).toHaveLength(1);
     expect(saved.matches[matchId].rounds['1'].cards).toHaveLength(2);
-    const replay = await t.postAs('/api/competition/choose', {drawId:'draw-test',expectedRound:1,roundId:`${matchId}:1`,pointIndex:1}, 'brian');
+    const replay = await t.postAs(
+      '/api/competition/choose',
+      { drawId: 'draw-test', expectedRound: 1, roundId: `${matchId}:1`, pointIndex: 1 },
+      'brian',
+    );
     expect(replay.status).toBe(200);
-    expect(((await replay.json() as {competition:Competition}).competition).version).toBe(saved.version);
+    expect(((await replay.json()) as { competition: Competition }).competition.version).toBe(
+      saved.version,
+    );
+  });
+
+  it('merges three simultaneous tiebreak choices and reveals only after every actual owner completes', async () => {
+    const t = await ready();
+    const event = t.firebase.event as EventSnapshot;
+    event.competitionId = 'draw-test';
+    let competition = createCompetition(event, 1);
+    for (let group = 0; group < 4; group++) {
+      competition = applyCompetitionCommand(competition, { type: 'start-next' }, group * 10 + 2);
+      const id = competition.activeMatchId!;
+      if (group === 3)
+        competition = applyCompetitionCommand(
+          competition,
+          {
+            type: 'submit-round',
+            matchId: id,
+            roundNumber: 1,
+            requestId: 'extra-points',
+            cards: [
+              { rank: '2', suit: 'spades' },
+              { rank: 'Q', suit: 'hearts' },
+              { rank: 'A', suit: 'clubs' },
+              { rank: 'J', suit: 'diamonds' },
+            ],
+          },
+          group * 10 + 3,
+        );
+      competition = applyCompetitionCommand(
+        competition,
+        {
+          type: 'submit-round',
+          matchId: id,
+          roundNumber: competition.matches[id].nextRound,
+          requestId: `finish-${group}`,
+          cards: [
+            { rank: 'K', suit: 'clubs' },
+            { rank: 'K', suit: 'spades' },
+            { rank: 'A', suit: 'diamonds' },
+            { rank: '2', suit: 'clubs' },
+          ],
+        },
+        group * 10 + 4,
+      );
+    }
+    const initialTotals = Object.values(competition.matches).map((match) => match.totals);
+    t.firebase.onlineGames.set('private/onlineGames/draw-test', createOnlineGame(competition));
+    t.firebase.competitions.set('competitions/draw-test', competition);
+    const started = await t.command(competition, { type: 'start-group-tiebreak', score: 24 });
+    expect(started.status).toBe(200);
+    const active = ((await started.json()) as { competition: Competition }).competition;
+    const groupId = active.activeTiebreakId!;
+    expect(active.groupTiebreaks![groupId].players).toEqual(['jacky', 'berlin', 'jimmy']);
+    const prefix: Card[] = [
+      { rank: 'K', suit: 'spades' },
+      { rank: 'Q', suit: 'clubs' },
+      { rank: 'K', suit: 'hearts' },
+      { rank: '2', suit: 'hearts' },
+      { rank: '3', suit: 'spades' },
+      { rank: '4', suit: 'diamonds' },
+    ];
+    const raw = t.firebase.onlineGames.get('private/onlineGames/draw-test') as ReturnType<
+      typeof createOnlineGame
+    >;
+    const ranks: Card['rank'][] = [
+      'A',
+      '2',
+      '3',
+      '4',
+      '5',
+      '6',
+      '7',
+      '8',
+      '9',
+      '10',
+      'J',
+      'Q',
+      'K',
+    ];
+    const suits: Card['suit'][] = ['clubs', 'diamonds', 'hearts', 'spades'];
+    const prefixKeys = new Set(prefix.map((card) => `${card.rank}:${card.suit}`));
+    raw.decks[groupId] = {
+      cards: [
+        ...prefix,
+        ...suits
+          .flatMap((suit) => ranks.map((rank) => ({ rank, suit })))
+          .filter((card) => !prefixKeys.has(`${card.rank}:${card.suit}`)),
+      ],
+      shuffleNumber: 0,
+    };
+    const dealt = await t.post('/api/competition/deal', {
+      drawId: 'draw-test',
+      expectedRound: 1,
+      expectedVersion: active.version,
+      matchId: groupId,
+      roundNumber: 1,
+      requestId: 'deal-three',
+    });
+    expect(dealt.status).toBe(200);
+    const selecting = ((await dealt.json()) as { competition: Competition }).competition;
+    const roundId = selecting.onlineRound!.id;
+    for (const id of ['jacky', 'berlin', 'jimmy'])
+      t.firebase.users.set(`id-token:participant-${id}`, `participant-${id}`);
+    const own = await t.app.fetch(
+      t.request('/api/competition/hand?drawId=draw-test', {
+        headers: { authorization: 'Bearer id-token:participant-berlin' },
+      }),
+    );
+    expect(((await own.json()) as { hand: { cards: Card[] } }).hand.cards).toEqual([
+      prefix[1],
+      prefix[4],
+    ]);
+    t.advance(5000);
+    const choose = (id: string) =>
+      t.app.fetch(
+        t.postJson(
+          '/api/competition/choose',
+          { drawId: 'draw-test', expectedRound: 1, roundId, pointIndex: 0, participantId: 'jacky' },
+          { authorization: `Bearer id-token:participant-${id}` },
+        ),
+      );
+    const partial = await Promise.all([choose('jacky'), choose('berlin')]);
+    expect(partial.map((response) => response.status)).toEqual([200, 200]);
+    const beforeLast = t.firebase.competitions.get('competitions/draw-test') as Competition;
+    expect(beforeLast.onlineRound?.phase).toBe('SELECTING');
+    expect(Object.keys(beforeLast.groupTiebreaks![groupId].rounds ?? {})).toHaveLength(0);
+    expect(JSON.stringify(beforeLast)).not.toMatch(/hands|choices|decks/);
+    const last = await choose('jimmy');
+    expect(last.status).toBe(200);
+    const final = ((await last.json()) as { competition: Competition }).competition;
+    expect(final.onlineRound?.phase).toBe('REVEALED');
+    expect(final.groupTiebreaks![groupId].buckets).toEqual([['jacky'], ['jimmy'], ['berlin']]);
+    expect(Object.values(final.matches).map((match) => match.totals)).toEqual(initialTotals);
+    const retry = await choose('jimmy');
+    expect(retry.status).toBe(200);
+    expect(((await retry.json()) as { competition: Competition }).competition.version).toBe(
+      final.version,
+    );
+  });
+
+  it('supports eight simultaneous participant choices without exhausting private CAS retries', async () => {
+    const t = await ready();
+    const event = t.firebase.event as EventSnapshot;
+    event.competitionId = 'draw-test';
+    let competition = createCompetition(event, 1);
+    for (let index = 0; index < 4; index++) {
+      competition = applyCompetitionCommand(competition, { type: 'start-next' }, index * 10 + 2);
+      const id = competition.activeMatchId!;
+      competition = applyCompetitionCommand(
+        competition,
+        {
+          type: 'submit-round',
+          matchId: id,
+          roundNumber: 1,
+          requestId: `maximum-seed-${index}`,
+          cards: [
+            { rank: 'K', suit: 'spades' },
+            { rank: 'Q', suit: 'spades' },
+            { rank: 'A', suit: 'clubs' },
+            { rank: '2', suit: 'clubs' },
+          ],
+        },
+        index * 10 + 3,
+      );
+    }
+    // Maximum-size synthetic tie group isolates the concurrent-write boundary.
+    for (const match of Object.values(competition.matches)) {
+      match.totals = [0, 0];
+      match.scores = [0, 0];
+    }
+    t.firebase.onlineGames.set('private/onlineGames/draw-test', createOnlineGame(competition));
+    t.firebase.competitions.set('competitions/draw-test', competition);
+    const response = await t.command(competition, { type: 'start-group-tiebreak', score: 0 });
+    expect(response.status).toBe(200);
+    const active = ((await response.json()) as { competition: Competition }).competition;
+    const groupId = active.activeTiebreakId!;
+    const players = active.groupTiebreaks![groupId].players;
+    expect(players).toHaveLength(8);
+    const dealt = await t.post('/api/competition/deal', {
+      drawId: 'draw-test',
+      expectedRound: 1,
+      expectedVersion: active.version,
+      matchId: groupId,
+      roundNumber: 1,
+      requestId: 'deal-eight',
+    });
+    expect(dealt.status).toBe(200);
+    const selecting = ((await dealt.json()) as { competition: Competition }).competition;
+    const roundId = selecting.onlineRound!.id;
+    expect(selecting.onlineRound!.deckRemaining).toBe(36);
+    t.advance(9000);
+    for (const id of players)
+      t.firebase.users.set(`id-token:participant-${id}`, `participant-${id}`);
+    const responses = await Promise.all(
+      players.map((id) =>
+        t.app.fetch(
+          t.postJson(
+            '/api/competition/choose',
+            { drawId: 'draw-test', expectedRound: 1, roundId, pointIndex: 0 },
+            { authorization: `Bearer id-token:participant-${id}` },
+          ),
+        ),
+      ),
+    );
+    expect(responses.map((item) => item.status)).toEqual(Array(8).fill(200));
+    const final = t.firebase.competitions.get('competitions/draw-test') as Competition;
+    expect(final.onlineRound?.phase).toBe('REVEALED');
+    expect(Object.values(final.onlineRound?.ready ?? {})).toHaveLength(8);
+    expect(Object.keys(final.groupTiebreaks![groupId].rounds)).toHaveLength(1);
+    expect(
+      Object.values(final.matches).every((match) => match.totals.every((value) => value === 0)),
+    ).toBe(true);
   });
 
   it('keeps a private update when projection publication fails and repairs it on status', async () => {
     const t = await ready();
-    const initial = await (await t.start()).json() as {competition:Competition};
-    const active = await (await t.command(initial.competition, {type:'start-next'})).json() as {competition:Competition};
+    const initial = (await (await t.start()).json()) as { competition: Competition };
+    const active = (await (
+      await t.command(initial.competition, { type: 'start-next' })
+    ).json()) as { competition: Competition };
     const matchId = active.competition.activeMatchId!;
     t.firebase.publicWriteFailures = 1;
     const dealt = await t.post('/api/competition/deal', {
-      drawId:'draw-test', expectedRound:1, expectedVersion:active.competition.version,
-      matchId, roundNumber:1, requestId:'projection-failure-deal',
+      drawId: 'draw-test',
+      expectedRound: 1,
+      expectedVersion: active.competition.version,
+      matchId,
+      roundNumber: 1,
+      requestId: 'projection-failure-deal',
     });
     expect(dealt.status).toBe(200);
-    expect((t.firebase.onlineGames.get('private/onlineGames/draw-test') as {competition:Competition}).competition.version)
-      .toBe(active.competition.version + 1);
-    expect((t.firebase.competitions.get('competitions/draw-test') as Competition).version)
-      .toBe(active.competition.version);
-    const repaired = await t.app.fetch(t.request('/api/competition/status?drawId=draw-test', {headers:{authorization:'Bearer id-token:participant-jacky'}}));
+    expect(
+      (t.firebase.onlineGames.get('private/onlineGames/draw-test') as { competition: Competition })
+        .competition.version,
+    ).toBe(active.competition.version + 1);
+    expect((t.firebase.competitions.get('competitions/draw-test') as Competition).version).toBe(
+      active.competition.version,
+    );
+    const repaired = await t.app.fetch(
+      t.request('/api/competition/status?drawId=draw-test', {
+        headers: { authorization: 'Bearer id-token:participant-jacky' },
+      }),
+    );
     expect(repaired.status).toBe(200);
-    expect((t.firebase.competitions.get('competitions/draw-test') as Competition).version)
-      .toBe(active.competition.version + 1);
+    expect((t.firebase.competitions.get('competitions/draw-test') as Competition).version).toBe(
+      active.competition.version + 1,
+    );
   });
 
   it('cannot race a reset into leaving a competition bound to a different draw', async () => {
     const t = await ready();
-    const [start,reset] = await Promise.all([t.start(), t.post('/api/event/reset',{confirm:'RESET',expectedRound:1})]);
-    expect([start.status,reset.status].sort()).toEqual([200,409]);
+    const [start, reset] = await Promise.all([
+      t.start(),
+      t.post('/api/event/reset', { confirm: 'RESET', expectedRound: 1 }),
+    ]);
+    expect([start.status, reset.status].sort()).toEqual([200, 409]);
     const event = t.firebase.event as EventSnapshot;
     if (start.status === 200) {
       expect(event.competitionId).toBe('draw-test');

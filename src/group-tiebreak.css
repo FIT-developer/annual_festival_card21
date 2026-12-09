@@ -1,0 +1,973 @@
+/* The all-player tiebreak has its own namespace so it can coexist with the
+   existing two-player online card stage during a rolling deployment. */
+.group-tiebreak-stage {
+  --gt-ink: #173c43;
+  --gt-deep: #005967;
+  --gt-teal: #007282;
+  --gt-teal-soft: #e4f2f0;
+  --gt-cream: #fffaf0;
+  --gt-cream-deep: #f5ead6;
+  --gt-line: rgba(0, 114, 130, 0.17);
+  --gt-muted: #5d7478;
+  --gt-green: #39764f;
+  --gt-gold: #a56c18;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--gt-line);
+  border-radius: 22px;
+  padding: clamp(16px, 2.4vw, 25px);
+  background: var(--gt-cream);
+  color: var(--gt-ink);
+  box-shadow: 0 14px 38px rgba(0, 87, 103, 0.08);
+}
+
+.group-tiebreak-stage *,
+.group-tiebreak-stage *::before,
+.group-tiebreak-stage *::after {
+  box-sizing: border-box;
+}
+
+.group-tiebreak-stage button,
+.group-tiebreak-stage [role='button'] {
+  font: inherit;
+}
+
+.group-tiebreak-stage__heading,
+.group-tiebreak-stage__title,
+.group-tiebreak-live__heading,
+.group-tiebreak-active__heading,
+.group-tiebreak-score-card__header,
+.group-tiebreak-player__heading,
+.group-tiebreak-public-round__heading,
+.group-tiebreak-confirm,
+.group-tiebreak-confirm > div,
+.group-tiebreak-subheading,
+.group-tiebreak-host-controls,
+.group-tiebreak-host-controls__actions,
+.group-tiebreak-complete-row,
+.group-tiebreak-waiting-note,
+.group-tiebreak-deck-note,
+.group-tiebreak-bucket-help,
+.group-tiebreak-score-card__note,
+.group-tiebreak-error,
+.group-tiebreak-readonly-pill,
+.group-tiebreak-revealed-pill,
+.group-tiebreak-ready,
+.group-tiebreak-status {
+  display: flex;
+  align-items: center;
+}
+
+.group-tiebreak-stage__heading {
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 18px;
+  padding-bottom: 19px;
+  border-bottom: 1px solid var(--gt-line);
+}
+
+.group-tiebreak-stage__title {
+  min-width: 0;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.group-tiebreak-stage__mark {
+  display: grid;
+  flex: 0 0 46px;
+  width: 46px;
+  height: 46px;
+  place-items: center;
+  border-radius: 14px;
+  background: var(--gt-teal-soft);
+  color: var(--gt-teal);
+}
+
+.group-tiebreak-stage__title > div:last-child,
+.group-tiebreak-live__heading > div:first-child,
+.group-tiebreak-active__heading > div:first-child,
+.group-tiebreak-subheading > div:first-child,
+.group-tiebreak-confirm > div:last-child {
+  min-width: 0;
+}
+
+.group-tiebreak-stage h2,
+.group-tiebreak-stage h3,
+.group-tiebreak-stage h4,
+.group-tiebreak-stage p {
+  overflow-wrap: anywhere;
+}
+
+.group-tiebreak-stage h2,
+.group-tiebreak-stage h3,
+.group-tiebreak-stage h4 {
+  margin: 0;
+  color: var(--gt-ink);
+  letter-spacing: -0.035em;
+}
+
+.group-tiebreak-stage h2 {
+  font-size: clamp(22px, 3vw, 30px);
+}
+
+.group-tiebreak-stage h3 {
+  font-size: clamp(18px, 2.4vw, 24px);
+}
+
+.group-tiebreak-stage h4 {
+  font-size: 16px;
+}
+
+.group-tiebreak-stage__title p:last-child,
+.group-tiebreak-live__heading p:last-child,
+.group-tiebreak-active__heading p:last-child,
+.group-tiebreak-subheading p,
+.group-tiebreak-score-card__note,
+.group-tiebreak-host-controls p,
+.group-tiebreak-complete-row > span,
+.group-tiebreak-choice-copy,
+.group-tiebreak-waiting-note,
+.group-tiebreak-bucket-help {
+  margin: 4px 0 0;
+  color: var(--gt-muted);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.group-tiebreak-eyebrow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 7px;
+  color: var(--gt-teal);
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.12em;
+  line-height: 1.2;
+}
+
+.group-tiebreak-stage__rule {
+  flex: 0 0 auto;
+  max-width: 250px;
+  border: 1px solid rgba(0, 114, 130, 0.14);
+  border-radius: 999px;
+  padding: 8px 11px;
+  background: #f7fcfa;
+  color: var(--gt-deep);
+  font-size: 12px;
+  font-weight: 800;
+  line-height: 1.35;
+  text-align: center;
+}
+
+.group-tiebreak-error {
+  align-items: flex-start;
+  gap: 8px;
+  margin: 16px 0;
+  border: 1px solid rgba(177, 63, 47, 0.28);
+  border-radius: 12px;
+  padding: 11px 13px;
+  background: #fff0ed;
+  color: #a44032;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.55;
+}
+
+.group-tiebreak-error svg {
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+
+.group-tiebreak-score-groups,
+.group-tiebreak-active,
+.group-tiebreak-ranking-preview {
+  margin-top: 19px;
+  border: 1px solid var(--gt-line);
+  border-radius: 18px;
+  padding: clamp(14px, 2vw, 20px);
+  background: rgba(255, 253, 247, 0.78);
+}
+
+.group-tiebreak-subheading {
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.group-tiebreak-readonly-pill,
+.group-tiebreak-revealed-pill {
+  flex: 0 0 auto;
+  gap: 5px;
+  border-radius: 999px;
+  padding: 7px 10px;
+  background: #eef5f2;
+  color: var(--gt-muted);
+  font-size: 12px;
+  font-weight: 800;
+  line-height: 1.25;
+}
+
+.group-tiebreak-score-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  gap: 12px;
+}
+
+.group-tiebreak-score-card {
+  min-width: 0;
+  border: 1px solid var(--gt-line);
+  border-top: 3px solid #aebbbc;
+  border-radius: 15px;
+  padding: 14px;
+  background: #fffdf7;
+}
+
+.group-tiebreak-score-card.is-active {
+  border-color: rgba(0, 114, 130, 0.34);
+  border-top-color: var(--gt-teal);
+  box-shadow: 0 6px 18px rgba(0, 114, 130, 0.09);
+}
+
+.group-tiebreak-score-card__header {
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.group-tiebreak-score-card__eyebrow {
+  display: block;
+  margin-bottom: 3px;
+  color: var(--gt-muted);
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.group-tiebreak-score-card__header h4 {
+  font-size: 18px;
+}
+
+.group-tiebreak-status {
+  justify-content: center;
+  gap: 5px;
+  border-radius: 999px;
+  padding: 6px 9px;
+  background: #f1f4f3;
+  color: var(--gt-muted);
+  font-size: 11px;
+  font-weight: 900;
+  white-space: normal;
+}
+
+.group-tiebreak-status--active {
+  background: var(--gt-teal-soft);
+  color: var(--gt-deep);
+}
+
+.group-tiebreak-status--done {
+  background: #eaf6ed;
+  color: var(--gt-green);
+}
+
+.group-tiebreak-score-card__players {
+  display: grid;
+  gap: 7px;
+  margin: 15px 0;
+}
+
+.group-tiebreak-player-name {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+}
+
+.group-tiebreak-player-name > span:last-child {
+  min-width: 0;
+}
+
+.group-tiebreak-player-name b,
+.group-tiebreak-player-name small {
+  display: block;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.group-tiebreak-player-name b {
+  color: var(--gt-ink);
+  font-size: 14px;
+  line-height: 1.35;
+}
+
+.group-tiebreak-player-name small {
+  margin-top: 2px;
+  color: var(--gt-muted);
+  font-size: 11px;
+  line-height: 1.3;
+}
+
+.group-tiebreak-avatar {
+  display: grid;
+  flex: 0 0 31px;
+  width: 31px;
+  height: 31px;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--gt-teal-soft);
+  color: var(--gt-deep);
+  font-size: 13px;
+  font-weight: 900;
+}
+
+.group-tiebreak-score-card__note {
+  gap: 5px;
+  align-items: flex-start;
+}
+
+.group-tiebreak-score-card__note svg {
+  flex: 0 0 auto;
+  margin-top: 3px;
+}
+
+.group-tiebreak-start {
+  width: 100%;
+  justify-content: center;
+  white-space: normal;
+  text-align: center;
+}
+
+.group-tiebreak-empty {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  color: var(--gt-muted);
+  font-size: 13px;
+}
+
+.group-tiebreak-active {
+  background: #fffaf0;
+}
+
+.group-tiebreak-active__heading,
+.group-tiebreak-live__heading {
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.group-tiebreak-active__heading {
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--gt-line);
+}
+
+.group-tiebreak-active__heading > .group-tiebreak-status {
+  flex: 0 0 auto;
+}
+
+.group-tiebreak-buckets {
+  margin-top: 17px;
+  border-radius: 14px;
+  padding: 14px;
+  background: #f7fbf8;
+}
+
+.group-tiebreak-bucket-list {
+  display: grid;
+  gap: 7px;
+}
+
+.group-tiebreak-bucket {
+  display: grid;
+  grid-template-columns: minmax(110px, 0.8fr) minmax(0, 2fr) minmax(120px, 0.8fr);
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  border: 1px solid rgba(0, 114, 130, 0.12);
+  border-radius: 11px;
+  padding: 9px 11px;
+  background: #fff;
+}
+
+.group-tiebreak-bucket.is-tied {
+  border-color: rgba(165, 108, 24, 0.26);
+  background: #fffaf1;
+}
+
+.group-tiebreak-bucket__rank,
+.group-tiebreak-bucket__state {
+  color: var(--gt-muted);
+  font-size: 12px;
+  font-weight: 800;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.group-tiebreak-bucket__names {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  gap: 8px 15px;
+}
+
+.group-tiebreak-bucket__state {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  color: var(--gt-green);
+  text-align: right;
+}
+
+.group-tiebreak-bucket.is-tied .group-tiebreak-bucket__state {
+  color: var(--gt-gold);
+}
+
+.group-tiebreak-bucket-help {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  margin-bottom: 0;
+}
+
+.group-tiebreak-bucket-help svg {
+  flex: 0 0 auto;
+  margin-top: 3px;
+}
+
+.group-tiebreak-live {
+  margin-top: 18px;
+  border: 1px solid rgba(0, 114, 130, 0.17);
+  border-radius: 15px;
+  padding: 14px;
+  background: #f8fcfa;
+}
+
+.group-tiebreak-live__heading {
+  margin-bottom: 14px;
+}
+
+.group-tiebreak-round-pill {
+  flex: 0 0 auto;
+  border-radius: 999px;
+  padding: 7px 10px;
+  background: var(--gt-teal-soft);
+  color: var(--gt-deep);
+  font-size: 12px;
+  font-weight: 900;
+  white-space: nowrap;
+}
+
+.group-tiebreak-live-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 245px), 1fr));
+  gap: 10px;
+}
+
+.group-tiebreak-player {
+  min-width: 0;
+  border: 1px solid rgba(0, 114, 130, 0.14);
+  border-radius: 13px;
+  padding: 12px;
+  background: #fff;
+}
+
+.group-tiebreak-player.is-owner {
+  border-color: rgba(0, 114, 130, 0.4);
+  box-shadow: 0 5px 16px rgba(0, 114, 130, 0.08);
+}
+
+.group-tiebreak-player__heading {
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 11px;
+}
+
+.group-tiebreak-ready {
+  flex: 0 0 auto;
+  gap: 4px;
+  border-radius: 999px;
+  padding: 5px 7px;
+  background: #f1f4f3;
+  color: var(--gt-muted);
+  font-size: 10px;
+  font-weight: 900;
+  white-space: normal;
+}
+
+.group-tiebreak-ready.is-ready {
+  background: #eaf6ed;
+  color: var(--gt-green);
+}
+
+.group-tiebreak-private-cards,
+.group-tiebreak-card-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  min-width: 0;
+}
+
+.group-tiebreak-private-card {
+  position: relative;
+  display: grid;
+  min-width: 0;
+  gap: 5px;
+  border: 1px solid rgba(0, 114, 130, 0.16);
+  border-radius: 11px;
+  padding: 6px;
+  background: #fff;
+  color: var(--gt-ink);
+  cursor: pointer;
+  text-align: left;
+}
+
+.group-tiebreak-private-card:disabled {
+  cursor: default;
+  opacity: 0.74;
+}
+
+.group-tiebreak-private-card.is-selected {
+  border-color: var(--gt-teal);
+  outline: 2px solid rgba(0, 114, 130, 0.18);
+  background: #f0faf7;
+}
+
+.group-tiebreak-private-card .oc-card-face,
+.group-tiebreak-private-card .oc-card-back,
+.group-tiebreak-card-pair .oc-card-face,
+.group-tiebreak-card-pair .oc-card-back {
+  width: 100%;
+  min-width: 0;
+  min-height: 104px;
+}
+
+.group-tiebreak-private-card .oc-card-face__role {
+  display: none;
+}
+
+.group-tiebreak-private-card__tag {
+  display: block;
+  color: var(--gt-muted);
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+  text-align: center;
+}
+
+.group-tiebreak-private-cards--observer .oc-card-back {
+  min-height: 104px;
+}
+
+.group-tiebreak-choice-copy {
+  min-height: 40px;
+  margin-top: 9px;
+}
+
+.group-tiebreak-complete-row {
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 14px;
+}
+
+.group-tiebreak-complete-row > span {
+  margin: 4px 0 0;
+}
+
+.group-tiebreak-complete-row .button {
+  flex: 0 0 auto;
+}
+
+.group-tiebreak-waiting-note {
+  gap: 6px;
+  align-items: flex-start;
+}
+
+.group-tiebreak-waiting-note svg {
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+
+.group-tiebreak-deck-note {
+  justify-content: flex-end;
+  gap: 5px;
+  margin-top: 12px;
+  color: var(--gt-muted);
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.group-tiebreak-public-round {
+  margin-top: 18px;
+  border: 1px solid rgba(57, 118, 79, 0.22);
+  border-radius: 15px;
+  padding: 14px;
+  background: #f8fcf8;
+}
+
+.group-tiebreak-public-round__heading {
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 13px;
+}
+
+.group-tiebreak-history-round {
+  display: block;
+  margin-bottom: 3px;
+  color: var(--gt-green);
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+}
+
+.group-tiebreak-revealed-pill {
+  background: #eaf6ed;
+  color: var(--gt-green);
+}
+
+.group-tiebreak-public-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 10px;
+}
+
+.group-tiebreak-public-player {
+  min-width: 0;
+  border: 1px solid rgba(57, 118, 79, 0.15);
+  border-radius: 12px;
+  padding: 10px;
+  background: #fff;
+}
+
+.group-tiebreak-public-player > .group-tiebreak-player-name {
+  margin-bottom: 9px;
+}
+
+.group-tiebreak-card-pair .oc-card-face,
+.group-tiebreak-card-pair .oc-card-back {
+  min-height: 92px;
+}
+
+.group-tiebreak-public-values {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin-top: 8px;
+  color: var(--gt-muted);
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.group-tiebreak-public-values b {
+  color: var(--gt-deep);
+  font-size: 13px;
+}
+
+.group-tiebreak-public-buckets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  margin-top: 12px;
+  border-top: 1px solid rgba(57, 118, 79, 0.15);
+  padding-top: 11px;
+}
+
+.group-tiebreak-public-buckets__label {
+  width: 100%;
+  color: var(--gt-muted);
+  font-size: 11px;
+  font-weight: 900;
+}
+
+.group-tiebreak-public-bucket {
+  border-radius: 999px;
+  padding: 6px 8px;
+  background: #eaf6ed;
+  color: var(--gt-green);
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.group-tiebreak-public-bucket.is-tied {
+  background: #fff4dc;
+  color: var(--gt-gold);
+}
+
+.group-tiebreak-history {
+  margin-top: 18px;
+}
+
+.group-tiebreak-history-count {
+  flex: 0 0 auto;
+  color: var(--gt-muted);
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.group-tiebreak-history-list {
+  display: grid;
+  gap: 10px;
+}
+
+.group-tiebreak-host-controls {
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  margin-top: 18px;
+  border: 1px dashed rgba(0, 114, 130, 0.26);
+  border-radius: 14px;
+  padding: 14px;
+  background: #f4faf7;
+}
+
+.group-tiebreak-host-controls p {
+  margin-bottom: 0;
+}
+
+.group-tiebreak-host-controls__actions {
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.group-tiebreak-ranking-preview {
+  margin-top: 19px;
+}
+
+.group-tiebreak-ranking-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.group-tiebreak-ranking-row {
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  border: 1px solid var(--gt-line);
+  border-radius: 11px;
+  padding: 8px 10px;
+  background: #fff;
+}
+
+.group-tiebreak-ranking-row__number {
+  display: grid;
+  width: 25px;
+  height: 25px;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--gt-teal-soft);
+  color: var(--gt-deep);
+  font-size: 12px;
+  font-weight: 900;
+}
+
+.group-tiebreak-ranking-row__score {
+  color: var(--gt-muted);
+  font-size: 12px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.group-tiebreak-ranking-empty {
+  color: var(--gt-muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.group-tiebreak-confirm {
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  margin-top: 15px;
+  border: 1px solid rgba(0, 114, 130, 0.2);
+  border-radius: 15px;
+  padding: 14px;
+  background: #f2faf7;
+}
+
+.group-tiebreak-confirm > div:first-child {
+  gap: 9px;
+  align-items: flex-start;
+  color: var(--gt-deep);
+}
+
+.group-tiebreak-confirm > div:first-child > svg {
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+
+.group-tiebreak-confirm b,
+.group-tiebreak-confirm small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.group-tiebreak-confirm small {
+  margin-top: 4px;
+  color: var(--gt-muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.group-tiebreak-confirm .button {
+  flex: 0 0 auto;
+}
+
+@media (max-width: 760px) {
+  .group-tiebreak-stage__heading,
+  .group-tiebreak-host-controls,
+  .group-tiebreak-confirm,
+  .group-tiebreak-complete-row {
+    display: block;
+  }
+
+  .group-tiebreak-stage__rule,
+  .group-tiebreak-host-controls__actions,
+  .group-tiebreak-confirm .button,
+  .group-tiebreak-complete-row .button {
+    width: 100%;
+    margin-top: 11px;
+  }
+
+  .group-tiebreak-host-controls__actions {
+    display: grid;
+  }
+
+  .group-tiebreak-bucket {
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+
+  .group-tiebreak-bucket__state {
+    justify-content: flex-start;
+    text-align: left;
+  }
+}
+
+@media (max-width: 520px) {
+  .group-tiebreak-stage {
+    border-radius: 16px;
+    padding: 13px;
+  }
+
+  .group-tiebreak-stage__title {
+    gap: 9px;
+  }
+
+  .group-tiebreak-stage__mark {
+    flex-basis: 38px;
+    width: 38px;
+    height: 38px;
+  }
+
+  .group-tiebreak-readonly-pill {
+    align-self: flex-start;
+  }
+
+  .group-tiebreak-subheading {
+    display: block;
+  }
+
+  .group-tiebreak-subheading > :last-child {
+    margin-top: 8px;
+  }
+
+  .group-tiebreak-round-pill,
+  .group-tiebreak-status {
+    white-space: normal;
+    text-align: center;
+  }
+
+  .group-tiebreak-ranking-list {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 360px) {
+  .group-tiebreak-stage {
+    padding: 10px;
+  }
+
+  .group-tiebreak-score-groups,
+  .group-tiebreak-active,
+  .group-tiebreak-ranking-preview {
+    padding: 11px;
+  }
+
+  .group-tiebreak-live,
+  .group-tiebreak-buckets,
+  .group-tiebreak-public-round {
+    padding: 10px;
+  }
+
+  .group-tiebreak-private-cards,
+  .group-tiebreak-card-pair {
+    gap: 5px;
+  }
+
+  .group-tiebreak-private-card .oc-card-face,
+  .group-tiebreak-private-card .oc-card-back,
+  .group-tiebreak-card-pair .oc-card-face,
+  .group-tiebreak-card-pair .oc-card-back {
+    min-height: 82px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .group-tiebreak-stage *,
+  .group-tiebreak-stage *::before,
+  .group-tiebreak-stage *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+    transition-duration: 0.001ms !important;
+  }
+}
+.group-tiebreak-completed {
+  margin-top: 18px;
+  border: 1px solid #decdb8;
+  border-radius: 14px;
+  padding: 14px;
+  background: #fffcf6;
+}
+.group-tiebreak-completed > summary {
+  cursor: pointer;
+  color: #533e2b;
+  font-weight: 800;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.group-tiebreak-score-groups > summary {
+  cursor: pointer;
+  list-style: none;
+  margin-bottom: 0;
+}
+.group-tiebreak-score-groups > summary::-webkit-details-marker {
+  display: none;
+}
+.group-tiebreak-score-groups[open] > summary {
+  margin-bottom: 16px;
+}
+.group-tiebreak-score-groups[open] > summary > svg {
+  transform: rotate(180deg);
+}
+.group-tiebreak-score-groups > summary:focus-visible {
+  outline: 3px solid #007282;
+  outline-offset: 5px;
+  border-radius: 8px;
+}
+.group-tiebreak-live-grid > .group-tiebreak-player.is-owner {
+  order: -1;
+}

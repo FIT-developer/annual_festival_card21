@@ -277,8 +277,8 @@ export class DemoGameClient implements GameClient {
       const published = this.readCompetition(competition.drawId);
       if (!published) throw new Error('請先開始本輪對決。');
       const current = this.ensureOnline(published);
-      const matchId = competition.activeMatchId;
-      const match = matchId ? competition.matches[matchId] : null;
+      const matchId = competition.activeTiebreakId ?? competition.activeMatchId;
+      const match = matchId ? competition.groupTiebreaks?.[matchId] ?? competition.matches[matchId] : null;
       if (!matchId || !match) throw new Error('目前沒有可發牌的對決。');
       const next = dealOnlineRound(current,{matchId,roundNumber:match.nextRound,requestId},Date.now());
       if (next.competition.version !== current.competition.version && competition.version !== current.competition.version) throw new Error('牌局已更新，請確認最新內容後再發牌。');

@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { projectCompetition } from '../../shared/online-game';
 import {
   competitionKey,
   deckWithPrefix,
@@ -13,6 +14,82 @@ import {
 } from './online-fixtures';
 
 test.describe('online card edge flows', () => {
+  test('a failed challenge against rank four inserts the horse at five and shifts the later awards', async ({
+    browser,
+  }) => {
+    const fixture = horseDrawFixture('e2e-horse-failure-next-rank');
+    fixture.online.privateHorseDeck = [4, 1, 2, 3, 5, 6, 7, 8];
+    fixture.competition = projectCompetition(fixture.online);
+    const drawId = fixture.event.draw!.id;
+    const context = await browser.newContext();
+    try {
+      const host = await context.newPage();
+      const horse = await context.newPage();
+      await openFixture(host, fixture);
+      await openFixture(horse, fixture, {
+        role: 'participant',
+        participantId: 'winnie',
+        displayName: 'Winnie',
+      });
+      await horse.locator('[data-horse-card="0"]').click();
+      await expect
+        .poll(async () => (await readCompetition(host, drawId)).status)
+        .toBe('HORSE_BATTLE');
+      const state = await readOnline(host, drawId);
+      const original = [...state.competition.ranking!];
+      const targetId = state.competition.horseChallenge!.targetId;
+      expect(targetId).toBe(original[3]);
+      const matchId = state.competition.activeMatchId!;
+      state.decks[matchId] = {
+        cards: deckWithPrefix([
+          card('A', 'clubs'),
+          card('K', 'spades'),
+          card('2', 'diamonds'),
+          card('3', 'hearts'),
+        ]),
+        shuffleNumber: 0,
+      };
+      await host.evaluate(({ key, value }) => localStorage.setItem(key, JSON.stringify(value)), {
+        key: onlineKey(drawId),
+        value: state,
+      });
+      const target = await context.newPage();
+      await openFixture(target, fixture, {
+        role: 'participant',
+        participantId: targetId,
+        displayName: targetId,
+      });
+      await expect(host.locator('[data-horse-result]')).toContainText('失敗第 5 名');
+      await host.locator('[data-deal-round]').click();
+      await Promise.all([waitForDealFinished(horse), waitForDealFinished(target)]);
+      await Promise.all([
+        horse.locator('[data-point-card="0"]').click(),
+        target.locator('[data-point-card="0"]').click(),
+      ]);
+      await Promise.all([
+        horse.locator('[data-complete-hand]').click(),
+        target.locator('[data-complete-hand]').click(),
+      ]);
+      await expect(host.locator('.competition-finalize-card')).toContainText('黑馬將排第 5 名');
+      await host.locator('[data-finalize-rankings]').click();
+      const expected = [...original];
+      expected.splice(4, 0, 'winnie');
+      await expect
+        .poll(async () => (await readCompetition(host, drawId)).finalRanking)
+        .toEqual(expected);
+      await expect(host.locator('[data-final-rank="5"]')).toContainText('Winnie');
+      await host.locator('[data-confirm-awards]').click();
+      await expect.poll(async () => (await readCompetition(host, drawId)).status).toBe('AWARDS');
+      const result = await readCompetition(host, drawId);
+      expect(result.awards?.find((award) => award.participantId === 'winnie')).toMatchObject({
+        rank: 5,
+        amount: 8600,
+      });
+      expect(new Set(result.finalRanking).size).toBe(9);
+    } finally {
+      await context.close();
+    }
+  });
   test('depleted decks require explicit host shuffle and preserve the running score/history', async ({
     page,
   }) => {

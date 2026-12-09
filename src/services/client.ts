@@ -280,8 +280,8 @@ class FirebaseGameClient implements GameClient {
   }
 
   async dealRound(competition: Competition, requestId: string): Promise<Competition> {
-    const matchId = competition.activeMatchId;
-    const match = matchId ? competition.matches[matchId] : null;
+    const matchId = competition.activeTiebreakId ?? competition.activeMatchId;
+    const match = matchId ? competition.groupTiebreaks?.[matchId] ?? competition.matches[matchId] : null;
     if (!matchId || !match) throw new Error('目前沒有可發牌的對決。');
     const data = await this.request<{competition: unknown}>('/api/competition/deal', {
       drawId: competition.drawId, expectedRound: competition.eventRound,

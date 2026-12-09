@@ -96,6 +96,8 @@ const PARTICIPANT_ATTEMPTS = 5;
 const HOST_ATTEMPTS = 10;
 const IP_ATTEMPTS = 100;
 const CAS_RETRIES = 6;
+// A simultaneous tiebreak may receive eight independent choices at once.
+const ONLINE_GAME_CAS_RETRIES = 10;
 const MAX_BODY_BYTES = 16 * 1024;
 const MAX_EVENT_BYTES = 64 * 1024;
 const MAX_PUBLIC_COMPETITION_BYTES = 512 * 1024;
@@ -1075,7 +1077,7 @@ class AnnualFestivalService {
     expectedVersion?: number,
     allowVersionMismatchReplay = false,
   ): Promise<{ game: OnlineGame; changed: boolean }> {
-    for (let attempt = 0; attempt < CAS_RETRIES; attempt += 1) {
+    for (let attempt = 0; attempt < ONLINE_GAME_CAS_RETRIES; attempt += 1) {
       const current = await this.readOnlineGame(drawId);
       if (!current.value) throw new ApiError('NOT_READY', '請先建立本輪競賽。', 409);
       this.validateOnlineGameBinding(current.value, drawId, event);

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   applyCompetitionCommand,
   createCompetition,
+  recordGroupTiebreakRound,
   type Card,
   type Competition,
 } from '../shared/competition';
@@ -337,29 +338,30 @@ describe('online private aggregate', () => {
         index + 3,
       );
     }
-    const ties: [ParticipantId, ParticipantId][] = [
-      ['jacky', 'berlin'],
-      ['jimmy', 'yoro'],
-      ['brian', 'wei'],
-      ['jasmine', 'r2'],
+    const groups: [number, ParticipantId[]][] = [
+      [24, ['jacky', 'berlin', 'jimmy', 'yoro']],
+      [0, ['brian', 'wei', 'jasmine', 'r2']],
     ];
-    for (const [index, players] of ties.entries()) {
+    for (const [score, players] of groups) {
       competition = applyCompetitionCommand(
         competition,
-        { type: 'create-tiebreak', players },
-        10 + index,
+        { type: 'start-group-tiebreak', score },
+        10,
       );
-      const matchId = competition.activeMatchId!;
-      competition = applyCompetitionCommand(
+      const cards: Partial<Record<ParticipantId, [Card, Card]>> = {};
+      const ranks: Card['rank'][] = ['K', 'Q', 'J', '10'];
+      players.forEach((id, index) => {
+        cards[id] = [
+          { ...card(ranks[index], 'clubs'), use: 'point' },
+          { ...card(String(index + 2) as Card['rank'], 'hearts'), use: 'suit' },
+        ];
+      });
+      competition = recordGroupTiebreakRound(
         competition,
-        {
-          type: 'submit-round',
-          matchId,
-          roundNumber: 1,
-          cards: winningCards(),
-          requestId: `tie-${index}`,
-        },
-        20 + index,
+        competition.activeTiebreakId!,
+        1,
+        cards,
+        20,
       );
     }
     let state = createOnlineGame(competition);

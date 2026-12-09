@@ -16,18 +16,18 @@ import {
 import type { EventSnapshot, GroupId, ParticipantId, Session } from '../../shared/domain';
 import { PARTICIPANTS } from '../../shared/domain';
 import {
-  rankings as getRankings,
   type Card,
   type Competition,
   type CompetitionCommand,
   type Match,
   type MatchRound,
-  type RankingEntry,
   type Suit,
 } from '../../shared/competition';
 import { MascotSprite } from './TableScene';
 import type { GameClient } from '../services/game-client';
 import OnlineMatch from './OnlineMatch';
+import { CompletedGroupTiebreaks, GroupTiebreakStage } from './GroupTiebreakStage';
+import { WinnersPodium } from './WinnersPodium';
 import { OnlineHorseDraw } from './OnlineHorseDraw';
 import { usePrefersReducedMotion } from './animation';
 
@@ -134,8 +134,6 @@ export function CompetitionPanel({
 }: CompetitionPanelProps) {
   const [busy, setBusy] = useState(false);
   const [localError, setLocalError] = useState('');
-  const [tieOrder, setTieOrder] = useState<ParticipantId[]>([]);
-  const [tiePair, setTiePair] = useState<[ParticipantId, ParticipantId] | null>(null);
   const [rankAnimated, setRankAnimated] = useState(false);
   const reducedMotion = usePrefersReducedMotion();
   const host = session.role === 'host';
@@ -148,38 +146,17 @@ export function CompetitionPanel({
           DisplayPlayer,
         ])
       : null;
-  const rankings = competition ? getRankings(competition) : [];
-  const ties = rankings.filter((entry) => entry.requiresTiebreak);
-  const tiedIds = ties.map((entry) => entry.participantId);
   const completedPreliminary = competition
     ? Object.values(competition.matches).filter(
         (item) => item.type === 'preliminary' && item.status === 'COMPLETED',
       ).length
     : 0;
-  const tiebreaks = competition
-    ? Object.values(competition.matches).filter(
-        (item) => item.type === 'tiebreak' && item.status === 'COMPLETED',
-      )
-    : [];
-  const evidence =
-    !ties.length ||
-    ties.every((entry) => tiebreaks.some((item) => item.players.includes(entry.participantId)));
-  const canConfirm =
-    completedPreliminary === 4 &&
-    !competition?.activeMatchId &&
-    tieOrder.length === 8 &&
-    new Set(tieOrder).size === 8 &&
-    evidence;
   const finalRows = (competition?.finalRanking ?? []).map((id, index) => ({
     id,
     rank: index + 1,
     player: displayPlayer(competition!, id),
   }));
 
-  useEffect(() => {
-    setTieOrder(rankings.map((entry) => entry.participantId));
-    setTiePair(ties.length >= 2 ? [ties[0].participantId, ties[1].participantId] : null);
-  }, [competition?.version]);
   useEffect(() => {
     if (!competition?.finalRanking) {
       setRankAnimated(false);
@@ -227,7 +204,11 @@ export function CompetitionPanel({
       data-competition-status={competition.status}
       aria-label="決戰 21 點競賽"
     >
-      <PanelHeading status={competition.status} match={match} completed={completedPreliminary} />
+      <PanelHeading
+        status={competition.status}
+        match={competition.status === 'TIEBREAK' ? activeMatch(competition) : match}
+        completed={completedPreliminary}
+      />
       {shownError ? <PanelError message={shownError} /> : null}
       {competition.status === 'NOT_STARTED' ? (
         <StartCard host={host} busy={busy} revealed={revealed} created onStart={nextMatch} />
@@ -242,23 +223,12 @@ export function CompetitionPanel({
         />
       ) : null}
       {competition.status === 'TIEBREAK' && match?.status !== 'ACTIVE' ? (
-        <TiebreakStage
+        <GroupTiebreakStage
           competition={competition}
-          rankings={rankings}
-          tiedIds={tiedIds}
-          tieOrder={tieOrder}
-          tiePair={tiePair}
-          host={host}
+          session={session}
+          client={client}
+          onCommand={onCommand}
           busy={busy}
-          onPair={setTiePair}
-          onOrder={setTieOrder}
-          onSchedule={() => {
-            if (tiePair) send({ type: 'create-tiebreak', players: tiePair });
-          }}
-          onConfirm={() => {
-            if (canConfirm) send({ type: 'confirm-ranking', order: tieOrder });
-          }}
-          canConfirm={canConfirm}
         />
       ) : null}
       {competition.status === 'HORSE_DRAW' ? (
@@ -269,12 +239,18 @@ export function CompetitionPanel({
           host={host}
           busy={busy}
           horseBattle
+          horsePlacement={
+            competition.horseChallenge
+              ? competition.horseChallenge.rank + (competition.horseChallenge.success ? 0 : 1)
+              : undefined
+          }
           onFinalize={() => send({ type: 'finalize' })}
         />
       ) : null}
       {competition.status === 'FINALIZED' || competition.status === 'AWARDS' ? (
         <>
           <FinalRanking
+            competition={competition}
             rows={finalRows}
             horseId={competition.horseId}
             animate={rankAnimated && !reducedMotion}
@@ -301,7 +277,10 @@ export function CompetitionPanel({
         competition={competition}
         currentId={showMatch || competition.status === 'TIEBREAK' ? match?.id : undefined}
       />
-      <RulesCard />
+      {competition.status !== 'TIEBREAK' ? (
+        <CompletedGroupTiebreaks competition={competition} />
+      ) : null}
+      <RulesCard tiebreak={competition.status === 'TIEBREAK'} />
     </section>
   );
 }
@@ -326,7 +305,11 @@ function PanelHeading({
             <Sparkles size={13} /> DECISION 21
           </p>
           <h2>決戰 21 點</h2>
-          <p>線上發牌・自行選牌・即時計分</p>
+          <p>
+            {status === 'TIEBREAK'
+              ? '線上發牌・全員完成・同分排序'
+              : '線上發牌・自行選牌・即時計分'}
+          </p>
         </div>
       </div>
       <div className="competition-panel__heading-meta">
@@ -451,10 +434,12 @@ function History({
 }
 
 function FinalRanking({
+  competition,
   rows,
   horseId,
   animate,
 }: {
+  competition: Competition;
   rows: { id: ParticipantId; rank: number; player: DisplayPlayer }[];
   horseId: ParticipantId;
   animate: boolean;
@@ -473,10 +458,11 @@ function FinalRanking({
         </div>
         <Trophy size={28} />
       </div>
+      <WinnersPodium competition={competition} />
       <div className="competition-final-ranking" data-final-ranking>
         {Array.from({ length: 9 }, (_, index) => rows[index] ?? null).map((row, index) => (
           <article
-            className={`competition-final-row${row?.id === horseId ? ' is-horse' : ''}`}
+            className={`competition-final-row${index < 3 ? ` competition-final-row--top-${index + 1}` : ''}${row?.id === horseId ? ' is-horse' : ''}`}
             data-final-rank={index + 1}
             key={row?.id ?? `final-empty-${index}`}
           >
@@ -512,11 +498,13 @@ function FinalizeCard({
   host,
   busy,
   horseBattle,
+  horsePlacement,
   onFinalize,
 }: {
   host: boolean;
   busy: boolean;
   horseBattle?: boolean;
+  horsePlacement?: number;
   onFinalize: () => void;
 }) {
   return (
@@ -526,8 +514,8 @@ function FinalizeCard({
         <div>
           <b>{horseBattle ? '黑馬挑戰已完成' : '八人排名已完成'}</b>
           <span>
-            {horseBattle
-              ? '確認後將進入九人最終排名與固定獎項對應。'
+            {horsePlacement
+              ? `黑馬將排第 ${horsePlacement} 名，確認後產生九人排名與對應獎項。`
               : '確認後將進入九人最終排名與固定獎項對應。'}
           </span>
         </div>
@@ -638,31 +626,35 @@ function AwardsStage({
   );
 }
 
-function RulesCard() {
+function RulesCard({ tiebreak = false }: { tiebreak?: boolean }) {
   return (
     <details className="competition-rules-card">
       <summary>
         <span>
-          <Sparkles size={15} /> 計分方式
+          <Sparkles size={15} /> {tiebreak ? '同分比牌規則' : '計分方式'}
         </span>
         <span className="competition-rules-chevron">⌄</span>
       </summary>
       <div className="competition-rules-grid">
         <p>
           <b>A=1、J=11、Q=12、K=13</b>
-          <span>點數較高者取得得分資格。</span>
+          <span>{tiebreak ? '先比較點數牌，數值較大排前。' : '點數較高者取得得分資格。'}</span>
         </p>
         <p>
           <b>♠ ＞ ♥ ＞ ♦ ＞ ♣</b>
-          <span>比較花色倍率：×2、×1、×0.5。</span>
+          <span>
+            {tiebreak ? '點數相同，再比較花色牌的花色。' : '比較花色倍率：×2、×1、×0.5。'}
+          </span>
         </p>
         <p>
-          <b>差額 × 倍率，無條件捨去</b>
-          <span>任一方累積 ≥ 21 分即獲勝。</span>
+          <b>{tiebreak ? '全員完成後一起揭牌' : '差額 × 倍率，無條件捨去'}</b>
+          <span>{tiebreak ? '仍同值者再比，不改初賽積分。' : '任一方累積 ≥ 21 分即獲勝。'}</span>
         </p>
         <p>
-          <b>52 張線上牌・不足四張再洗牌</b>
-          <span>由主持人發牌與洗牌，保留累積積分。</span>
+          <b>{tiebreak ? '每人兩張・不足本輪所需張數再洗牌' : '52 張線上牌・不足四張再洗牌'}</b>
+          <span>
+            {tiebreak ? '主持人洗牌後，已確定的順位保留。' : '由主持人發牌與洗牌，保留累積積分。'}
+          </span>
         </p>
       </div>
     </details>
@@ -738,207 +730,3 @@ function CompletedMatches({
 }
 
 export default CompetitionPanel;
-function TiebreakStage({
-  competition,
-  rankings,
-  tiedIds,
-  tieOrder,
-  tiePair,
-  host,
-  busy,
-  onPair,
-  onOrder,
-  onSchedule,
-  onConfirm,
-  canConfirm,
-}: {
-  competition: Competition;
-  rankings: RankingEntry[];
-  tiedIds: ParticipantId[];
-  tieOrder: ParticipantId[];
-  tiePair: [ParticipantId, ParticipantId] | null;
-  host: boolean;
-  busy: boolean;
-  onPair: (value: [ParticipantId, ParticipantId] | null) => void;
-  onOrder: (value: ParticipantId[]) => void;
-  onSchedule: () => void;
-  onConfirm: () => void;
-  canConfirm: boolean;
-}) {
-  const tied = rankings.filter((entry) => tiedIds.includes(entry.participantId));
-  const scoreById = new Map(rankings.map((entry) => [entry.participantId, entry.score]));
-  const selectedA = tiePair?.[0] ?? tied[0]?.participantId;
-  const selectedScore = selectedA ? scoreById.get(selectedA) : undefined;
-  const opponents = tied.filter(
-    (entry) => entry.score === selectedScore && entry.participantId !== selectedA,
-  );
-  const selectedB = tiePair?.[1];
-  const validPair = Boolean(
-    selectedA && selectedB && opponents.some((entry) => entry.participantId === selectedB),
-  );
-  const name = (id: ParticipantId) => displayPlayer(competition, id).name;
-  const played = (id: ParticipantId) =>
-    Object.values(competition.matches).some(
-      (match) =>
-        match.type === 'tiebreak' && match.status === 'COMPLETED' && match.players.includes(id),
-    );
-  return (
-    <section className="competition-stage competition-stage--ranking">
-      <div className="competition-stage-heading">
-        <div>
-          <p className="section-eyebrow">
-            <Trophy size={13} /> CROSS-GROUP LEADERBOARD
-          </p>
-          <h3>八人積分排行榜</h3>
-          <p>依初賽個人積分排序；同分群由主持人安排加賽並確認順序。</p>
-        </div>
-        <span className="competition-readonly-pill">
-          <UsersRound size={14} /> 全員可查看
-        </span>
-      </div>
-      <div className="competition-leaderboard" role="table" aria-label="八人積分排行榜">
-        {rankings.map((entry) => (
-          <div className="competition-leaderboard-row" key={entry.participantId} role="row">
-            <span className="competition-rank-number">{entry.rank}</span>
-            <span
-              className="competition-rank-avatar"
-              style={{ '--rank-color': groupColor(entry.groupId) } as CSSProperties}
-            >
-              {name(entry.participantId).slice(0, 1)}
-            </span>
-            <span className="competition-rank-person">
-              <b>{name(entry.participantId)}</b>
-              <small>{groupName(entry.groupId)}</small>
-            </span>
-            <strong className="competition-rank-score">
-              {entry.score}
-              <small>分</small>
-            </strong>
-            <span className="competition-rank-state">
-              {entry.tied
-                ? played(entry.participantId)
-                  ? '已加賽・待確認'
-                  : '同分待加賽'
-                : '待確認'}
-            </span>
-          </div>
-        ))}
-      </div>
-      {tied.length ? (
-        <div className="competition-tiebreaks">
-          <div className="competition-subheading">
-            <div>
-              <h4>主持人安排同分加賽</h4>
-              <p>可選擇任何同分群。三人以上的賽程及完整名次由主持人依現場結果確認。</p>
-            </div>
-            <ShieldCheck size={19} />
-          </div>
-          {host ? (
-            <article className="competition-tiebreak-card" data-tiebreak-score={selectedScore}>
-              <div className="competition-tiebreak-pair">
-                <label>
-                  <span>對戰者 A</span>
-                  <select
-                    data-tiebreak-player-a
-                    disabled={busy}
-                    value={selectedA ?? ''}
-                    onChange={(event) => {
-                      const first = event.target.value as ParticipantId;
-                      const next = tied.find(
-                        (entry) =>
-                          entry.participantId !== first && entry.score === scoreById.get(first),
-                      );
-                      if (next) onPair([first, next.participantId]);
-                    }}
-                  >
-                    {tied.map((entry) => (
-                      <option key={entry.participantId} value={entry.participantId}>
-                        {name(entry.participantId)}・{entry.score} 分
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <span className="competition-vs">VS</span>
-                <label>
-                  <span>對戰者 B</span>
-                  <select
-                    data-tiebreak-player-b
-                    disabled={busy}
-                    value={selectedB ?? ''}
-                    onChange={(event) => {
-                      if (selectedA) onPair([selectedA, event.target.value as ParticipantId]);
-                    }}
-                  >
-                    {opponents.map((entry) => (
-                      <option key={entry.participantId} value={entry.participantId}>
-                        {name(entry.participantId)}・{entry.score} 分
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              </div>
-              <button
-                className="button button--ghost"
-                data-schedule-tiebreak
-                disabled={busy || !validPair}
-                onClick={onSchedule}
-                type="button"
-              >
-                <Dices size={15} /> 安排這場加賽
-              </button>
-            </article>
-          ) : (
-            <p className="competition-readonly-note">等待主持人安排加賽並確認名次。</p>
-          )}
-        </div>
-      ) : (
-        <p className="competition-resolved-note">
-          <Check size={16} /> 八人積分皆不同，核對後即可確認排名。
-        </p>
-      )}
-      {host ? (
-        <div className="competition-tiebreak-order">
-          <h4>確認八人完整名次</h4>
-          <p>只可調整同分者的順序；確認後將鎖定排名，進入黑馬抽牌。</p>
-          {tieOrder.map((id, index) => (
-            <label key={index}>
-              <span>第 {index + 1} 名</span>
-              <select
-                data-ranking-order={index + 1}
-                disabled={busy}
-                value={id}
-                onChange={(event) => {
-                  const next = [...tieOrder];
-                  const other = next.indexOf(event.target.value as ParticipantId);
-                  if (other < 0) return;
-                  [next[index], next[other]] = [next[other], next[index]];
-                  onOrder(next);
-                }}
-              >
-                {rankings
-                  .filter((entry) => entry.score === scoreById.get(id))
-                  .map((entry) => (
-                    <option key={entry.participantId} value={entry.participantId}>
-                      {name(entry.participantId)}
-                    </option>
-                  ))}
-              </select>
-            </label>
-          ))}
-          <button
-            className="button button--primary"
-            data-confirm-ranking
-            disabled={busy || !canConfirm}
-            onClick={onConfirm}
-            type="button"
-          >
-            <Check size={15} /> 鎖定八人排名
-          </button>
-          {!canConfirm ? (
-            <p className="competition-note">請先完成所有同分者的必要加賽，再確認名次。</p>
-          ) : null}
-        </div>
-      ) : null}
-    </section>
-  );
-}

@@ -50,6 +50,7 @@ export function OnlineHorseDraw({
           </p>
           <h3>{horseName} 的唯一挑戰機會</h3>
           <p>八張 A～8 已洗勻。由黑馬本人選一張，揭曉挑戰第幾名。</p>
+          <p>挑戰成功進入抽中名次；失敗則排在被挑戰者下一名。</p>
         </div>
         <Trophy size={27} />
       </header>

@@ -1,10 +1,13 @@
 import {
   applyCompetitionCommand,
+  groupTiebreakDealPlayers,
   normalizeCompetition,
+  recordGroupTiebreakRound,
   type Card,
   type Competition,
   type CompetitionCommand,
   type CardPair,
+  type GroupTiebreak,
 } from './competition';
 import { isParticipantId, type ParticipantId, type Session } from './domain';
 
@@ -35,6 +38,8 @@ export interface OnlineRound {
   roundNumber: number;
   dealtAt: number;
   dealEndsAt: number;
+  /** Simultaneous group round players; legacy two-player rounds may omit it. */
+  players?: ParticipantId[];
   hands: Partial<Record<ParticipantId, [Card, Card]>>;
   choices: Partial<Record<ParticipantId, 0 | 1>>;
 }
@@ -319,6 +324,16 @@ function deckForMatch(match: Competition['matches'][string], randomBytes: Random
   return { cards: shuffleDeck(cards, randomBytes), shuffleNumber: match.shuffleNumber || 0 };
 }
 
+function deckForGroup(group: GroupTiebreak, randomBytes: RandomBytes): OnlineDeck {
+  const used = new Set<string>();
+  for (const value of group.usedCards ?? []) {
+    const key = keyFromStored(value);
+    if (key) used.add(key);
+  }
+  const cards = standardDeck().filter((card) => !used.has(cardKey(card)));
+  return { cards: shuffleDeck(cards, randomBytes), shuffleNumber: group.shuffleNumber || 0 };
+}
+
 function emptyLedgers(): Pick<OnlineGame, 'dealRequests' | 'dealtRounds'> {
   return { dealRequests: {}, dealtRounds: {} };
 }
@@ -327,19 +342,41 @@ function roundIdFor(matchId: string, roundNumber: number): string {
   return `${matchId}:${roundNumber}`;
 }
 
+function groupForId(state: OnlineGame, id: string): GroupTiebreak | null {
+  return state.competition.groupTiebreaks?.[id] ?? null;
+}
+
+function playersForRound(state: OnlineGame, round: OnlineRound): ParticipantId[] {
+  if (round.players?.length) return [...round.players];
+  const match = state.competition.matches[round.matchId];
+  return match ? [...match.players] : [];
+}
+
+function dealPlayersForTarget(
+  state: OnlineGame,
+  matchId: string,
+): { players: ParticipantId[]; group: GroupTiebreak | null; match: Competition['matches'][string] | null } {
+  const group = groupForId(state, matchId);
+  if (group) return { players: groupTiebreakDealPlayers(group), group, match: null };
+  const match = state.competition.matches[matchId] ?? null;
+  return { players: match ? [...match.players] : [], group: null, match };
+}
+
 function isRoundRevealed(state: OnlineGame, round = state.round): boolean {
   if (!round) return false;
-  const match = state.competition.matches[round.matchId];
-  if (!match) return false;
-  return match.players.every((id) => own(round.choices, id));
+  const players = playersForRound(state, round);
+  return players.length >= 2 && players.every((id) => own(round.choices, id));
 }
 
 function ensureDeck(state: OnlineGame, matchId: string, randomBytes: RandomBytes): OnlineDeck {
   const existing = state.decks[matchId];
   if (existing && Array.isArray(existing.cards)) return existing;
+  const group = groupForId(state, matchId);
   const match = state.competition.matches[matchId];
-  if (!match) fail('MATCH_NOT_FOUND');
-  const deck = deckForMatch(match, randomBytes);
+  if (!group && !match) fail('MATCH_NOT_FOUND');
+  const deck = group
+    ? deckForGroup(group, randomBytes)
+    : deckForMatch(match!, randomBytes);
   state.decks[matchId] = deck;
   return deck;
 }
@@ -347,10 +384,10 @@ function ensureDeck(state: OnlineGame, matchId: string, randomBytes: RandomBytes
 function summaryFor(state: OnlineGame, round = state.round): Competition['onlineRound'] {
   if (!round) return null;
   const deck = state.decks[round.matchId];
-  const match = state.competition.matches[round.matchId];
-  if (!match) return null;
+  const players = playersForRound(state, round);
+  if (players.length < 2) return null;
   const ready: Partial<Record<ParticipantId, true>> = {};
-  for (const id of match.players) if (own(round.choices, id)) ready[id] = true;
+  for (const id of players) if (own(round.choices, id)) ready[id] = true;
   return {
     id: round.id,
     matchId: round.matchId,
@@ -360,6 +397,7 @@ function summaryFor(state: OnlineGame, round = state.round): Competition['online
     dealEndsAt: round.dealEndsAt,
     ready,
     deckRemaining: deck?.cards.length ?? 0,
+    ...(round.players ? { players: [...round.players] } : {}),
   };
 }
 
@@ -492,6 +530,8 @@ export function createOnlineGame(competition: Competition): OnlineGame {
   const decks: Record<string, OnlineDeck> = {};
   for (const [matchId, match] of Object.entries(normalized.matches))
     decks[matchId] = deckForMatch(match, secureRandomBytes);
+  for (const [groupId, group] of Object.entries(normalized.groupTiebreaks ?? {}))
+    decks[groupId] = deckForGroup(group, secureRandomBytes);
   const state: OnlineGame = {
     schemaVersion: 1,
     competition: clone(normalized),
@@ -541,14 +581,37 @@ function normalizeOnlineRound(raw: unknown, competition: Competition): OnlineRou
   const matchId = typeof raw.matchId === 'string' ? raw.matchId : '';
   const roundNumber = Number(raw.roundNumber);
   const match = competition.matches[matchId];
-  if (!validRoundId(id) || !validMatchId(matchId) || !integer(roundNumber, 1) || !match)
+  const group = competition.groupTiebreaks?.[matchId] ?? null;
+  if (!validRoundId(id) || !validMatchId(matchId) || !integer(roundNumber, 1) || (!match && !group))
     return null;
+  const players = group
+    ? (Array.isArray(raw.players) && raw.players.every(isParticipantId)
+        ? (raw.players as ParticipantId[])
+        : [])
+    : match!.players;
+  if (players.length < 2 || players.length > 8 || new Set(players).size !== players.length)
+    return null;
+  if (group) {
+    const expectedPlayers = groupTiebreakDealPlayers(group);
+    const savedRound = group.rounds[String(roundNumber)];
+    const isPendingDeal =
+      group.status === 'ACTIVE' &&
+      competition.activeTiebreakId === group.id &&
+      roundNumber === group.nextRound &&
+      expectedPlayers.length === players.length &&
+      expectedPlayers.every((player) => players.includes(player));
+    const isRevealedRound =
+      !!savedRound &&
+      savedRound.players.length === players.length &&
+      savedRound.players.every((player) => players.includes(player));
+    if (!isPendingDeal && !isRevealedRound) return null;
+  }
   const dealtAt = Number(raw.dealtAt);
   const dealEndsAt = Number(raw.dealEndsAt);
   if (!finiteNumber(dealtAt) || !finiteNumber(dealEndsAt) || dealEndsAt < dealtAt) return null;
   const hands: Partial<Record<ParticipantId, [Card, Card]>> = {};
   if (!isRecord(raw.hands)) return null;
-  for (const player of match.players) {
+  for (const player of players) {
     const pair = normalizePair(raw.hands[player]);
     if (!pair) return null;
     hands[player] = pair;
@@ -557,12 +620,12 @@ function normalizeOnlineRound(raw: unknown, competition: Competition): OnlineRou
   if (new Set(handKeys).size !== handKeys.length) return null;
   const choices: Partial<Record<ParticipantId, 0 | 1>> = {};
   if (isRecord(raw.choices)) {
-    for (const player of match.players) {
+    for (const player of players) {
       const choice = raw.choices[player];
       if (choice === 0 || choice === 1) choices[player] = choice;
     }
   }
-  return { id, matchId, roundNumber, dealtAt, dealEndsAt, hands, choices };
+  return { id, matchId, roundNumber, dealtAt, dealEndsAt, ...(group ? { players } : {}), hands, choices };
 }
 
 /** Restore a private aggregate after an RTDB JSON round-trip. */
@@ -579,7 +642,7 @@ export function normalizeOnlineGame(raw: unknown): OnlineGame | null {
   const decks: Record<string, OnlineDeck> = {};
   if (isRecord(raw.decks)) {
     for (const [matchId, value] of Object.entries(raw.decks)) {
-      if (!safeKey(matchId) || !competition.matches[matchId]) continue;
+      if (!safeKey(matchId) || (!competition.matches[matchId] && !competition.groupTiebreaks?.[matchId])) continue;
       const deck = normalizeDeck(value);
       if (!deck) return null;
       decks[matchId] = deck;
@@ -599,6 +662,16 @@ export function normalizeOnlineGame(raw: unknown): OnlineGame | null {
       match.shuffleNumber > 0 ||
       rawRoundMatchId === matchId ||
       competition.onlineRound?.matchId === matchId;
+    if (hasHistory) return null;
+  }
+  for (const [groupId, group] of Object.entries(competition.groupTiebreaks ?? {})) {
+    if (decks[groupId]) continue;
+    const hasHistory =
+      Object.keys(group.rounds ?? {}).length > 0 ||
+      (group.usedCards ?? []).length > 0 ||
+      group.shuffleNumber > 0 ||
+      rawRoundMatchId === groupId ||
+      competition.onlineRound?.matchId === groupId;
     if (hasHistory) return null;
   }
   const dealRequests: OnlineGame['dealRequests'] = {};
@@ -659,7 +732,7 @@ export function projectCompetition(state: OnlineGame): Competition {
   return projected;
 }
 
-/** Deal A1/B1/A2/B2 from the current match's private deck. */
+/** Deal one card to each player, then a second card to each player. */
 export function dealRound(
   input: OnlineGame,
   args: { matchId: string; roundNumber: number; requestId: string },
@@ -689,24 +762,37 @@ export function dealRound(
     if (state.round.id === requestedRoundId) return clone(state);
     fail('ROUND_PENDING');
   }
-  const match = activeMatch(state, args.matchId);
-  if (match.status === 'COMPLETED') fail('MATCH_COMPLETE');
-  if (args.roundNumber !== match.nextRound) fail('INVALID_ROUND');
+  const target = dealPlayersForTarget(state, args.matchId);
+  const group = target.group;
+  const match = target.match;
+  if (group) {
+    if (state.competition.activeTiebreakId !== group.id) fail('NO_ACTIVE_MATCH');
+    if (group.status === 'COMPLETED') fail('MATCH_COMPLETE');
+    if (args.roundNumber !== group.nextRound) fail('INVALID_ROUND');
+  } else {
+    if (!match || state.competition.activeMatchId !== args.matchId) fail('NO_ACTIVE_MATCH');
+    if (match.status === 'COMPLETED') fail('MATCH_COMPLETE');
+    if (args.roundNumber !== match.nextRound) fail('INVALID_ROUND');
+  }
+  const players = target.players;
+  if (players.length < 2) fail('INVALID_STATE');
   const deck = ensureDeck(state, args.matchId, randomBytes);
-  if (deck.cards.length < 4) fail('RESHUFFLE_REQUIRED');
-  const drawn = deck.cards.slice(0, 4).map((card) => ({ ...card }));
-  deck.cards = deck.cards.slice(4);
+  const requiredCards = players.length * 2;
+  if (deck.cards.length < requiredCards) fail('RESHUFFLE_REQUIRED');
+  const drawn = deck.cards.slice(0, requiredCards).map((card) => ({ ...card }));
+  deck.cards = deck.cards.slice(requiredCards);
+  const hands: Partial<Record<ParticipantId, [Card, Card]>> = {};
+  for (const [index, player] of players.entries())
+    hands[player] = [drawn[index], drawn[players.length + index]];
   const dealtAt = at + DEAL_LEAD_MS;
   const round: OnlineRound = {
     id: requestedRoundId,
     matchId: args.matchId,
     roundNumber: args.roundNumber,
     dealtAt,
-    dealEndsAt: dealtAt + DEAL_DURATION_MS,
-    hands: {
-      [match.players[0]]: [drawn[0], drawn[2]],
-      [match.players[1]]: [drawn[1], drawn[3]],
-    },
+    dealEndsAt: dealtAt + requiredCards * DEAL_CARD_MS,
+    ...(group ? { players: [...players] } : {}),
+    hands,
     choices: {},
   };
   state.round = round;
@@ -726,13 +812,13 @@ export function getOwnHand(state: OnlineGame, session: Session): OwnHand | null 
   if (!state.round || session?.role !== 'participant' || !isParticipantId(session.participantId))
     return null;
   const round = state.round;
-  const match = state.competition.matches[round.matchId];
-  if (!match || !match.players.includes(session.participantId)) return null;
+  const players = playersForRound(state, round);
+  if (!players.includes(session.participantId)) return null;
   const cards = round.hands[session.participantId];
   if (!cards) return null;
-  const playerIndex = match.players[0] === session.participantId ? 0 : 1;
+  const playerIndex = players.indexOf(session.participantId);
   const firstVisible = round.dealtAt + playerIndex * DEAL_CARD_MS;
-  const secondVisible = round.dealtAt + 2 * DEAL_CARD_MS + playerIndex * DEAL_CARD_MS;
+  const secondVisible = round.dealtAt + players.length * DEAL_CARD_MS + playerIndex * DEAL_CARD_MS;
   const confirmed = own(round.choices, session.participantId);
   const pointIndex = confirmed ? round.choices[session.participantId]! : null;
   return {
@@ -761,8 +847,10 @@ export function confirmChoice(
   if (pointIndex !== 0 && pointIndex !== 1) fail('INVALID_CHOICE');
   const round = state.round;
   if (!round || round.id !== roundId) fail('ROUND_NOT_FOUND');
+  const players = playersForRound(state, round);
+  const group = groupForId(state, round.matchId);
   const match = state.competition.matches[round.matchId];
-  if (!match || !match.players.includes(participantId)) fail('NOT_PARTICIPANT');
+  if (!players.includes(participantId) || (!group && !match)) fail('NOT_PARTICIPANT');
   if (at < round.dealEndsAt) fail('DEAL_IN_PROGRESS');
   const prior = round.choices[participantId];
   if (prior === 0 || prior === 1) {
@@ -771,12 +859,31 @@ export function confirmChoice(
   }
   if (!round.hands[participantId]) fail('INVALID_STATE');
   round.choices[participantId] = pointIndex;
-  if (!match.players.every((id) => own(round.choices, id))) {
+  if (!players.every((id) => own(round.choices, id))) {
     bumpOnlineCompetition(state, at);
     assertOnlineBounds(state);
     return state;
   }
-  const cards = scoringCards(state, round, match.players);
+  if (group) {
+    const cards: Partial<Record<ParticipantId, CardPair>> = {};
+    for (const player of players) {
+      const hand = round.hands[player];
+      const choice = round.choices[player];
+      if (!hand || (choice !== 0 && choice !== 1)) fail('INVALID_STATE');
+      cards[player] = selectedPair(hand, choice);
+    }
+    state.competition = recordGroupTiebreakRound(
+      state.competition,
+      round.matchId,
+      round.roundNumber,
+      cards,
+      at,
+    );
+    setCompetitionSummary(state);
+    assertOnlineBounds(state);
+    return state;
+  }
+  const cards = scoringCards(state, round, match!.players);
   const requestId = `online-${round.matchId.replace(/[^A-Za-z0-9_-]/g, '_')}-${round.roundNumber}`;
   // The legacy reducer owns scoring, completion, totals, and the 21-point
   // threshold.  It runs exactly once here, after both choices are locked.
@@ -840,6 +947,14 @@ export function drawHorseCard(
 }
 
 function resetDeckForReshuffle(state: OnlineGame, matchId: string, randomBytes: RandomBytes): void {
+  const group = groupForId(state, matchId);
+  if (group) {
+    state.decks[matchId] = {
+      cards: shuffleDeck(standardDeck(), randomBytes),
+      shuffleNumber: group.shuffleNumber,
+    };
+    return;
+  }
   const match = findMatch(state, matchId);
   state.decks[matchId] = {
     cards: shuffleDeck(standardDeck(), randomBytes),
@@ -859,10 +974,40 @@ export function applyHostCommand(
   if (command.type === 'submit-round' || command.type === 'correct-round')
     fail('MANUAL_ROUND_FORBIDDEN');
   if (command.type === 'horse-draw') fail('MANUAL_HORSE_DRAW_FORBIDDEN');
+  // New online tiebreaks are always simultaneous groups.  Existing legacy
+  // pair matches remain playable through deal/choice and are not rewritten.
+  if (command.type === 'create-tiebreak') fail('INVALID_COMMAND');
   if (state.round && !isRoundRevealed(state))
     fail(command.type === 'reshuffle' ? 'RESHUFFLE_PENDING' : 'ROUND_PENDING');
 
   if (command.type === 'reshuffle') {
+    const group = groupForId(state, command.matchId);
+    if (group) {
+      if (state.competition.activeTiebreakId !== group.id) fail('NO_ACTIVE_MATCH');
+      if (group.status === 'COMPLETED') fail('MATCH_COMPLETE');
+      const players = groupTiebreakDealPlayers(group);
+      if (players.length < 2) fail('MATCH_COMPLETE');
+      const deck = ensureDeck(state, command.matchId, randomBytes);
+      const requiredCards = players.length * 2;
+      if (deck.cards.length >= requiredCards) fail('RESHUFFLE_NOT_ALLOWED');
+      const usedBefore = 52 - deck.cards.length;
+      group.shuffleNumber += 1;
+      group.usedCards = [];
+      group.shuffleEvents.push({
+        type: 'shuffle',
+        at,
+        number: group.shuffleNumber,
+        reason: 'remaining-under-four',
+        usedBefore,
+      });
+      state.competition.version += 1;
+      state.competition.updatedAt = at;
+      resetDeckForReshuffle(state, command.matchId, randomBytes);
+      if (state.round) setCompetitionSummary(state);
+      else state.competition.onlineRound = null;
+      assertOnlineBounds(state);
+      return state;
+    }
     const match = activeMatch(state, command.matchId);
     const deck = ensureDeck(state, command.matchId, randomBytes);
     if (deck.cards.length >= 4) fail('RESHUFFLE_NOT_ALLOWED');
@@ -891,17 +1036,22 @@ export function applyHostCommand(
     return state;
   }
 
-  const switching = command.type === 'start-next' || command.type === 'create-tiebreak';
+  const switching = command.type === 'start-next' || command.type === 'start-group-tiebreak';
   state.competition = applyCompetitionCommand(state.competition, command, at);
   if (switching) {
     state.round = null;
     state.competition.onlineRound = null;
     if (state.competition.activeMatchId)
       ensureDeck(state, state.competition.activeMatchId, randomBytes);
+    if (state.competition.activeTiebreakId)
+      ensureDeck(state, state.competition.activeTiebreakId, randomBytes);
   } else {
     if (command.type === 'confirm-ranking' && state.competition.status === 'HORSE_DRAW')
       ensureHorseDeck(state, randomBytes);
-    setCompetitionSummary(state);
+    if (command.type === 'confirm-ranking' && state.competition.status === 'HORSE_DRAW') {
+      state.round = null;
+      state.competition.onlineRound = null;
+    } else setCompetitionSummary(state);
   }
   assertOnlineBounds(state);
   return state;

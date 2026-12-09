@@ -84,6 +84,39 @@ export interface ShuffleEvent {
   usedBefore: number;
 }
 
+/**
+ * Public result for one simultaneous group-tiebreak round.
+ *
+ * The private online aggregate keeps the hands and choices until every
+ * participant has submitted.  Consequently `cards` is intentionally partial
+ * at the JSON boundary and is only populated in a public round once the last
+ * participant has completed the round.
+ */
+export interface GroupTiebreakRound {
+  id: string;
+  roundNumber: number;
+  players: ParticipantId[];
+  cards: Partial<Record<ParticipantId, CardPair>>;
+  pointValues: Partial<Record<ParticipantId, number>>;
+  suitValues: Partial<Record<ParticipantId, number>>;
+  buckets: ParticipantId[][];
+  revealedAt: number;
+}
+
+export interface GroupTiebreak {
+  id: string;
+  score: number;
+  players: ParticipantId[];
+  /** Ordered comparison segments; singleton buckets are locked. */
+  buckets: ParticipantId[][];
+  status: 'ACTIVE' | 'COMPLETED';
+  nextRound: number;
+  rounds: Record<string, GroupTiebreakRound>;
+  usedCards: string[];
+  shuffleNumber: number;
+  shuffleEvents: ShuffleEvent[];
+}
+
 export interface Match {
   id: string;
   sequence: number;
@@ -172,6 +205,8 @@ export interface OnlineRoundSummary {
   dealEndsAt: number;
   ready: Partial<Record<ParticipantId, true>>;
   deckRemaining: number;
+  /** Present for simultaneous group rounds; legacy two-player rounds omit it. */
+  players?: ParticipantId[];
 }
 
 export interface Competition {
@@ -194,6 +229,8 @@ export interface Competition {
   awards?: Award[];
   audit: CompetitionAudit[];
   onlineRound?: OnlineRoundSummary | null;
+  groupTiebreaks?: Record<string, GroupTiebreak>;
+  activeTiebreakId?: string | null;
 }
 
 export interface StartNextCommand {
@@ -221,6 +258,10 @@ export interface CreateTiebreakCommand {
   type: 'create-tiebreak';
   players: [ParticipantId, ParticipantId];
 }
+export interface StartGroupTiebreakCommand {
+  type: 'start-group-tiebreak';
+  score: number;
+}
 export interface ConfirmRankingCommand {
   type: 'confirm-ranking';
   order: ParticipantId[];
@@ -242,6 +283,7 @@ export type CompetitionCommand =
   | CorrectRoundCommand
   | ReshuffleCommand
   | CreateTiebreakCommand
+  | StartGroupTiebreakCommand
   | ConfirmRankingCommand
   | HorseDrawCommand
   | FinalizeCommand
@@ -945,6 +987,23 @@ function applyReshuffle(
   command: ReshuffleCommand,
   at: number,
 ): Competition {
+  const group = competition.groupTiebreaks?.[command.matchId];
+  if (group) {
+    if (competition.activeTiebreakId !== group.id)
+      fail('NO_ACTIVE_MATCH', `同分加賽 ${group.id} 目前不是活動中的比賽。`);
+    if (group.status === 'COMPLETED') fail('MATCH_COMPLETE', '已完成的同分加賽不能洗牌。');
+    const players = groupTiebreakDealPlayers(group);
+    if (players.length < 2) fail('MATCH_COMPLETE', '同分加賽已沒有需要比較的群組。');
+    const remaining = 52 - new Set(group.usedCards).size;
+    if (remaining >= players.length * 2)
+      fail('RESHUFFLE_NOT_ALLOWED', '剩餘牌數仍足夠目前同分群發牌，不能重新洗牌。');
+    group.shuffleNumber += 1;
+    group.usedCards = [];
+    group.shuffleEvents.push(
+      makeShuffleEvent(group.shuffleNumber, at, 'remaining-under-four', 52 - remaining),
+    );
+    return bump(competition);
+  }
   const match = findMatch(competition, command.matchId);
   if (competition.activeMatchId !== match.id)
     fail('NO_ACTIVE_MATCH', `比賽 ${match.id} 目前不是活動中的比賽。`);
@@ -966,6 +1025,209 @@ function tiedGroups(competition: Competition): Map<number, ParticipantId[]> {
   return grouped;
 }
 
+function groupIdForScore(score: number): string {
+  return `tiebreak-group:${score}`;
+}
+
+function groupMap(competition: Competition): Record<string, GroupTiebreak> {
+  if (!competition.groupTiebreaks) competition.groupTiebreaks = {};
+  return competition.groupTiebreaks;
+}
+
+/** Return the first still-tied bucket's players for a group deal. */
+export function groupTiebreakDealPlayers(group: GroupTiebreak): ParticipantId[] {
+  if (!group || group.status !== 'ACTIVE') return [];
+  const bucket = group.buckets.find((entry) => entry.length > 1);
+  return bucket ? [...bucket] : [];
+}
+
+function exactGroupBuckets(group: GroupTiebreak, expected: ParticipantId[]): boolean {
+  if (!Array.isArray(group.buckets) || group.buckets.some((bucket) => bucket.length < 1))
+    return false;
+  const flattened = group.buckets.flat();
+  return (
+    flattened.length === expected.length &&
+    new Set(flattened).size === expected.length &&
+    expected.every((id) => flattened.includes(id))
+  );
+}
+
+function cloneGroupBuckets(buckets: ParticipantId[][]): ParticipantId[][] {
+  return buckets.map((bucket) => [...bucket]);
+}
+
+function groupCardValues(pair: CardPair): { point: number; suit: number; cards: CardPair } {
+  const normalized: CardPair = cardPair(pair);
+  validateSlotUses([normalized, normalized]);
+  return {
+    point: rankValue(pointCard(normalized).rank),
+    suit: SUIT_VALUE[normalizeSuit(suitCard(normalized).suit)],
+    cards: normalized,
+  };
+}
+
+function groupRoundPayload(
+  players: ParticipantId[],
+  cards: Partial<Record<ParticipantId, CardPair>>,
+): {
+  cards: Record<ParticipantId, CardPair>;
+  pointValues: Record<ParticipantId, number>;
+  suitValues: Record<ParticipantId, number>;
+  usedCards: string[];
+} {
+  const normalizedCards = {} as Record<ParticipantId, CardPair>;
+  const pointValues = {} as Record<ParticipantId, number>;
+  const suitValues = {} as Record<ParticipantId, number>;
+  const used = new Set<string>();
+  if (!cards || typeof cards !== 'object' || Array.isArray(cards))
+    fail('INVALID_CARDS', '同分加賽牌面格式錯誤。');
+  for (const id of Object.keys(cards))
+    if (!players.includes(id as ParticipantId)) fail('INVALID_CARDS', `未知的同分加賽參賽者 ${id}。`);
+  for (const id of players) {
+    const rawPair = cards[id];
+    if (!rawPair) fail('INVALID_CARDS', `參賽者 ${id} 缺少兩張牌。`);
+    const value = groupCardValues(rawPair);
+    normalizedCards[id] = value.cards;
+    pointValues[id] = value.point;
+    suitValues[id] = value.suit;
+    for (const card of value.cards) {
+      const key = cardKey(card);
+      if (used.has(key)) fail('INVALID_CARDS', `同分加賽中牌 ${key} 重複。`);
+      used.add(key);
+    }
+  }
+  return { cards: normalizedCards, pointValues, suitValues, usedCards: [...used] };
+}
+
+function partitionGroupBucket(
+  bucket: ParticipantId[],
+  pointValues: Record<ParticipantId, number>,
+  suitValues: Record<ParticipantId, number>,
+): ParticipantId[][] {
+  const sorted = [...bucket].sort(
+    (first, second) =>
+      pointValues[second] - pointValues[first] || suitValues[second] - suitValues[first],
+  );
+  const result: ParticipantId[][] = [];
+  for (const id of sorted) {
+    const last = result.at(-1);
+    if (
+      last &&
+      pointValues[last[0]] === pointValues[id] &&
+      suitValues[last[0]] === suitValues[id]
+    )
+      last.push(id);
+    else result.push([id]);
+  }
+  return result;
+}
+
+function applyGroupTiebreakRound(
+  competition: Competition,
+  groupId: string,
+  roundNumber: number,
+  cards: Partial<Record<ParticipantId, CardPair>>,
+  at: number,
+): Competition {
+  const group = competition.groupTiebreaks?.[groupId];
+  if (!group) fail('MATCH_NOT_FOUND', `找不到同分加賽 ${groupId}。`);
+  if (competition.activeTiebreakId !== group.id)
+    fail('NO_ACTIVE_MATCH', '同分加賽目前不是活動中的比賽。');
+  if (group.status === 'COMPLETED') fail('MATCH_COMPLETE', '已完成的同分加賽不能再提交回合。');
+  if (!Number.isInteger(roundNumber) || roundNumber < 1)
+    fail('INVALID_ROUND', '回合編號必須是正整數。');
+  if (roundNumber !== group.nextRound)
+    fail('ROUND_CONFLICT', `下一個可提交回合是 ${group.nextRound}。`);
+  const players = groupTiebreakDealPlayers(group);
+  if (players.length < 2) fail('MATCH_COMPLETE', '同分加賽已沒有需要比較的群組。');
+  const payload = groupRoundPayload(players, cards);
+  const priorUsed = new Set(group.usedCards);
+  for (const key of payload.usedCards)
+    if (priorUsed.has(key)) fail('CARD_ALREADY_USED', `牌 ${key} 已在本輪洗牌後使用。`);
+  const bucketIndex = group.buckets.findIndex(
+    (bucket) =>
+      bucket.length > 1 &&
+      bucket.length === players.length &&
+      bucket.every((id) => players.includes(id)),
+  );
+  if (bucketIndex < 0 || !exactGroupBuckets(group, group.players))
+    fail('INVALID_STATE', '同分加賽分桶資料錯誤。');
+  const split = partitionGroupBucket(players, payload.pointValues, payload.suitValues);
+  group.buckets.splice(bucketIndex, 1, ...split);
+  const round: GroupTiebreakRound = {
+    id: String(roundNumber),
+    roundNumber,
+    players: [...players],
+    cards: payload.cards,
+    pointValues: payload.pointValues,
+    suitValues: payload.suitValues,
+    // A round records only the bucket that actually played.  The group's
+    // `buckets` field carries the complete fixed/locked ordering across
+    // rounds, so history remains compact and normalizable when later rounds
+    // compare a smaller tied subset.
+    buckets: cloneGroupBuckets(split),
+    revealedAt: at,
+  };
+  group.rounds[round.id] = round;
+  group.nextRound = roundNumber + 1;
+  group.usedCards = [...group.usedCards, ...payload.usedCards];
+  if (group.buckets.every((bucket) => bucket.length === 1)) {
+    group.status = 'COMPLETED';
+    if (competition.activeTiebreakId === group.id) competition.activeTiebreakId = null;
+  }
+  competition.activeMatchId = null;
+  competition.status = 'TIEBREAK';
+  return bump(competition);
+}
+
+/** Record a fully revealed simultaneous group round in the shared reducer. */
+export function recordGroupTiebreakRound(
+  input: Competition,
+  groupId: string,
+  roundNumber: number,
+  cards: Partial<Record<ParticipantId, CardPair>>,
+  at = Date.now(),
+): Competition {
+  const competition = normalizeCompetition(input);
+  if (!competition) fail('INVALID_STATE', '競賽資料不存在。');
+  return applyGroupTiebreakRound(competition, groupId, roundNumber, cards, nowValue(at));
+}
+
+function legacyPairResolution(
+  competition: Competition,
+  players: ParticipantId[],
+): ParticipantId[] | null {
+  if (players.length !== 2) return null;
+  const [first, second] = players;
+  const evidence = Object.values(competition.matches).find(
+    (match) =>
+      match.type === 'tiebreak' &&
+      match.status === 'COMPLETED' &&
+      match.players.includes(first) &&
+      match.players.includes(second) &&
+      !!match.winner,
+  );
+  return evidence?.winner && evidence.loser ? [evidence.winner, evidence.loser] : null;
+}
+
+/** Resolve preliminary score order using completed group buckets where they exist. */
+export function resolvedRankingOrder(competition: Competition): ParticipantId[] {
+  const result: ParticipantId[] = [];
+  for (const [score, players] of tiedGroups(competition)) {
+    if (players.length < 2) {
+      result.push(...players);
+      continue;
+    }
+    const group = competition.groupTiebreaks?.[groupIdForScore(score)];
+    if (group && exactGroupBuckets(group, players)) {
+      result.push(...group.buckets.flat());
+      continue;
+    }
+    result.push(...(legacyPairResolution(competition, players) ?? players));
+  }
+  return result;
+}
+
 function applyCreateTiebreak(
   competition: Competition,
   command: CreateTiebreakCommand,
@@ -974,6 +1236,8 @@ function applyCreateTiebreak(
   if (competition.status !== 'TIEBREAK' || !allPrelimComplete(competition))
     fail('INVALID_STATE', '目前不能建立同分加賽。');
   ensureNoActiveMatch(competition);
+  if (competition.activeTiebreakId)
+    fail('MATCH_ACTIVE', `同分加賽 ${competition.activeTiebreakId} 尚未結束。`);
   const [first, second] = command.players;
   if (
     !participant(first) ||
@@ -1012,6 +1276,43 @@ function applyCreateTiebreak(
   return bump(competition);
 }
 
+function applyStartGroupTiebreak(
+  competition: Competition,
+  command: StartGroupTiebreakCommand,
+  at: number,
+): Competition {
+  if (competition.status !== 'TIEBREAK' || !allPrelimComplete(competition))
+    fail('INVALID_STATE', '四組初賽尚未全部完成。');
+  ensureNoActiveMatch(competition);
+  if (competition.activeTiebreakId)
+    fail('MATCH_ACTIVE', `同分加賽 ${competition.activeTiebreakId} 尚未結束。`);
+  if (!Number.isInteger(command.score) || command.score < 0)
+    fail('INVALID_COMMAND', '同分加賽分數必須是非負整數。');
+  const players = tiedGroups(competition).get(command.score);
+  if (!players || players.length < 2)
+    fail('NOT_TIED', '只有初賽完整同分群才能開始全員同分加賽。');
+  const id = groupIdForScore(command.score);
+  const existing = competition.groupTiebreaks?.[id];
+  if (existing) fail('TIEBREAK_CONFLICT', `同分加賽 ${id} 已經建立。`);
+  const group: GroupTiebreak = {
+    id,
+    score: command.score,
+    players: [...players],
+    buckets: [[...players]],
+    status: 'ACTIVE',
+    nextRound: 1,
+    rounds: {},
+    usedCards: [],
+    shuffleNumber: 0,
+    shuffleEvents: [makeShuffleEvent(0, at, 'match-start', 0)],
+  };
+  groupMap(competition)[id] = group;
+  competition.activeTiebreakId = id;
+  competition.activeMatchId = null;
+  competition.status = 'TIEBREAK';
+  return bump(competition);
+}
+
 function assertRankingOrder(competition: Competition, order: ParticipantId[]): void {
   const expected = new Set(
     PARTICIPANTS.map((entry) => entry.id).filter((id) => id !== competition.horseId),
@@ -1027,8 +1328,27 @@ function assertRankingOrder(competition: Competition, order: ParticipantId[]): v
   const completed = Object.values(competition.matches).filter(
     (match) => match.type === 'tiebreak' && match.status === 'COMPLETED',
   );
-  for (const group of groups.values()) {
+  for (const [score, group] of groups.entries()) {
     if (group.length < 2) continue;
+    const groupTiebreak = competition.groupTiebreaks?.[groupIdForScore(score)];
+    if (groupTiebreak) {
+      if (
+        groupTiebreak.status !== 'COMPLETED' ||
+        groupTiebreak.buckets.some((bucket) => bucket.length !== 1) ||
+        !exactGroupBuckets(groupTiebreak, group)
+      )
+        fail('TIEBREAK_REQUIRED', '同分群的全員加賽尚未完成。');
+      const expected = groupTiebreak.buckets.flat();
+      const positions = group.map((id) => order.indexOf(id));
+      const start = Math.min(...positions);
+      if (
+        start < 0 ||
+        positions.some((position) => position < start || position >= start + group.length) ||
+        !expected.every((id, index) => order[start + index] === id)
+      )
+        fail('TIEBREAK_CONFLICT', '確認排名與已完成的全員同分加賽結果矛盾。');
+      continue;
+    }
     if (group.length === 2) {
       const [a, b] = group;
       const evidence = completed.find(
@@ -1039,15 +1359,28 @@ function assertRankingOrder(competition: Competition, order: ParticipantId[]): v
       if (order.indexOf(evidence.winner) > order.indexOf(evidence.loser!))
         fail('TIEBREAK_CONFLICT', '確認排名與已完成的同分加賽結果矛盾。');
     } else {
-      const played = new Set<ParticipantId>();
-      for (const match of completed)
-        if (match.players.every((id) => group.includes(id))) {
-          played.add(match.players[0]);
-          played.add(match.players[1]);
-        }
-      if (group.some((id) => !played.has(id)))
-        fail('TIEBREAK_REQUIRED', '同分群中的每位參賽者都必須有已完成的加賽紀錄。');
+      // A new multi-way tie cannot be satisfied by a collection of legacy
+      // pair matches.  Historical records remain readable, but confirmation
+      // of an unlocked competition must use one completed group result.
+      fail('TIEBREAK_REQUIRED', '三人以上同分群必須完成全員同分加賽。');
     }
+  }
+}
+
+/** Whether the competition has enough completed evidence to confirm ranking. */
+export function canConfirmRanking(competition: Competition): boolean {
+  try {
+    if (
+      competition.status !== 'TIEBREAK' ||
+      !allPrelimComplete(competition) ||
+      !!competition.activeMatchId ||
+      !!competition.activeTiebreakId
+    )
+      return false;
+    assertRankingOrder(competition, resolvedRankingOrder(competition));
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -1059,10 +1392,16 @@ function applyConfirmRanking(
   if (competition.status !== 'TIEBREAK' || !allPrelimComplete(competition))
     fail('INVALID_STATE', '四組初賽尚未全部完成。');
   ensureNoActiveMatch(competition);
+  if (competition.activeTiebreakId)
+    fail('TIEBREAK_REQUIRED', '目前仍有活動中的全員同分加賽。');
   assertRankingOrder(competition, command.order);
   competition.ranking = [...command.order];
   competition.audit.push({ type: 'ranking-confirmed', at, order: [...command.order] });
   competition.status = 'HORSE_DRAW';
+  // A revealed online round belongs to the pre-ranking stage.  Clear its
+  // public summary when ranking advances so stale stage data cannot be read
+  // by a participant after the transition.
+  competition.onlineRound = null;
   return bump(competition);
 }
 
@@ -1125,7 +1464,14 @@ function applyFinalize(competition: Competition, at: number): Competition {
     const targetIndex = finalRanking.indexOf(horseChallenge.targetId);
     if (targetIndex < 0) fail('FINAL_RANKING_INVALID', '找不到黑馬挑戰對象的原排名。');
     finalRanking.splice(targetIndex, 0, horseChallenge.horseId);
-  } else finalRanking.push(horseChallenge.horseId);
+  } else {
+    const targetIndex = finalRanking.indexOf(horseChallenge.targetId);
+    if (targetIndex < 0) fail('FINAL_RANKING_INVALID', '找不到黑馬挑戰對象的原排名。');
+    // A failed challenge goes immediately below the challenged rank.  This
+    // keeps the target in place and shifts every lower-ranked finalist down
+    // one slot; rank 8 naturally remains the ninth/final position.
+    finalRanking.splice(targetIndex + 1, 0, horseChallenge.horseId);
+  }
   if (new Set(finalRanking).size !== 9)
     fail('FINAL_RANKING_INVALID', '最終排名必須包含九位不同參賽者。');
   competition.finalRanking = finalRanking;
@@ -1170,6 +1516,7 @@ function isCommandType(value: unknown): value is CompetitionCommand['type'] {
     value === 'correct-round' ||
     value === 'reshuffle' ||
     value === 'create-tiebreak' ||
+    value === 'start-group-tiebreak' ||
     value === 'confirm-ranking' ||
     value === 'horse-draw' ||
     value === 'finalize' ||
@@ -1248,6 +1595,10 @@ export function parseCompetitionCommand(value: unknown): CompetitionCommand {
         type: 'create-tiebreak',
         players: [command.players[0], command.players[1]] as [ParticipantId, ParticipantId],
       };
+    case 'start-group-tiebreak':
+      if (!Number.isInteger(command.score) || (command.score as number) < 0)
+        fail('INVALID_COMMAND', '同分加賽分數必須是非負整數。');
+      return { type: 'start-group-tiebreak', score: command.score as number };
     case 'confirm-ranking':
       if (
         !Array.isArray(command.order) ||
@@ -1409,6 +1760,145 @@ function normalizeMatch(id: string, raw: unknown): Match | null {
   };
 }
 
+function normalizeParticipantList(value: unknown, minimum = 1): ParticipantId[] | null {
+  if (!Array.isArray(value)) return null;
+  const result = value.filter((entry): entry is ParticipantId => participant(entry));
+  if (result.length !== value.length || result.length < minimum || new Set(result).size !== result.length)
+    return null;
+  return result;
+}
+
+function normalizeGroupRound(raw: unknown): GroupTiebreakRound | null {
+  if (!isRecord(raw)) return null;
+  const roundNumber = Number(raw.roundNumber ?? raw.id);
+  if (!Number.isInteger(roundNumber) || roundNumber < 1) return null;
+  const players = normalizeParticipantList(raw.players, 2);
+  if (!players || players.length > 8) return null;
+  const cards: Partial<Record<ParticipantId, CardPair>> = {};
+  const cardKeys = new Set<string>();
+  if (raw.cards !== undefined && raw.cards !== null && !isRecord(raw.cards)) return null;
+  if (isRecord(raw.cards)) {
+    for (const [id, value] of Object.entries(raw.cards)) {
+      if (!players.includes(id as ParticipantId)) continue;
+      try {
+        const pair = cardPair(value);
+        validateSlotUses([pair, pair]);
+        for (const card of pair) {
+          const key = cardKey(card);
+          if (cardKeys.has(key)) return null;
+          cardKeys.add(key);
+        }
+        cards[id as ParticipantId] = pair;
+      } catch {
+        return null;
+      }
+    }
+  }
+  const numericValues = (
+    rawValue: unknown,
+    minimum: number,
+    maximum: number,
+  ): Partial<Record<ParticipantId, number>> | null => {
+    if (rawValue === undefined || rawValue === null) return {};
+    if (!isRecord(rawValue)) return null;
+    const result: Partial<Record<ParticipantId, number>> = {};
+    for (const [id, value] of Object.entries(rawValue)) {
+      if (!players.includes(id as ParticipantId)) continue;
+      const number = Number(value);
+      if (!Number.isInteger(number) || number < minimum || number > maximum) return null;
+      result[id as ParticipantId] = number;
+    }
+    return result;
+  };
+  const pointValues = numericValues(raw.pointValues, 1, 13);
+  const suitValues = numericValues(raw.suitValues, 1, 4);
+  if (!pointValues || !suitValues) return null;
+  if (!Array.isArray(raw.buckets)) return null;
+  const buckets: ParticipantId[][] = [];
+  const seen = new Set<ParticipantId>();
+  for (const rawBucket of raw.buckets) {
+    const bucket = normalizeParticipantList(rawBucket, 1);
+    if (!bucket || bucket.some((id) => seen.has(id))) return null;
+    bucket.forEach((id) => seen.add(id));
+    buckets.push(bucket);
+  }
+  if (seen.size !== players.length || players.some((id) => !seen.has(id))) return null;
+  const revealedAt = Number(raw.revealedAt);
+  if (!Number.isFinite(revealedAt)) return null;
+  return {
+    id: typeof raw.id === 'string' ? raw.id : String(roundNumber),
+    roundNumber,
+    players,
+    cards,
+    pointValues,
+    suitValues,
+    buckets,
+    revealedAt,
+  };
+}
+
+function normalizeGroupTiebreak(id: string, raw: unknown): GroupTiebreak | null {
+  if (!isRecord(raw)) return null;
+  const score = Number(raw.score);
+  const players = normalizeParticipantList(raw.players, 2);
+  if (!Number.isInteger(score) || score < 0 || !players || players.length > 8) return null;
+  if (!Array.isArray(raw.buckets)) return null;
+  const buckets: ParticipantId[][] = [];
+  const seen = new Set<ParticipantId>();
+  for (const rawBucket of raw.buckets) {
+    const bucket = normalizeParticipantList(rawBucket, 1);
+    if (!bucket || bucket.some((entry) => !players.includes(entry) || seen.has(entry))) return null;
+    bucket.forEach((entry) => seen.add(entry));
+    buckets.push(bucket);
+  }
+  if (seen.size !== players.length) return null;
+  const rounds: Record<string, GroupTiebreakRound> = {};
+  const rawRounds = raw.rounds;
+  const roundEntries = isRecord(rawRounds)
+    ? Object.entries(rawRounds)
+    : Array.isArray(rawRounds)
+      ? rawRounds.flatMap((entry, index) => (entry == null ? [] : [[String(index), entry] as [string, unknown]]))
+      : [];
+  for (const [key, value] of roundEntries) {
+    const round = normalizeGroupRound(value);
+    if (!round || !round.players.every((entry) => players.includes(entry))) return null;
+    rounds[String(round.roundNumber || key)] = round;
+  }
+  const status = raw.status === 'COMPLETED' || raw.status === 'ACTIVE' ? raw.status : null;
+  if (!status) return null;
+  const nextRound = Number(raw.nextRound);
+  const shuffleNumber = Number(raw.shuffleNumber);
+  if (!Number.isInteger(nextRound) || nextRound < 1 || !Number.isInteger(shuffleNumber) || shuffleNumber < 0)
+    return null;
+  const usedCards = Array.isArray(raw.usedCards)
+    ? raw.usedCards.filter((entry): entry is string => typeof entry === 'string')
+    : [];
+  const shuffleEvents = Array.isArray(raw.shuffleEvents)
+    ? raw.shuffleEvents.filter(isRecord).map((event, index) => ({
+        type: 'shuffle' as const,
+        at: Number(event.at) || 0,
+        number: Number(event.number) || index,
+        reason:
+          event.reason === 'remaining-under-four'
+            ? ('remaining-under-four' as const)
+            : ('match-start' as const),
+        usedBefore: Number(event.usedBefore) || 0,
+      }))
+    : [];
+  return {
+    id,
+    score,
+    players,
+    buckets,
+    status,
+    nextRound,
+    rounds,
+    usedCards,
+    shuffleNumber,
+    shuffleEvents,
+  };
+}
+
 function normalizeHorseChallenge(raw: Record<string, unknown>): HorseChallenge | null {
   const horseId = participant(raw.horseId) ? raw.horseId : null;
   const targetId = participant(raw.targetId) ? raw.targetId : null;
@@ -1464,6 +1954,17 @@ function normalizeOnlineRoundSummary(raw: unknown): OnlineRoundSummary | null {
   if (isRecord(raw.ready))
     for (const [idValue, readyValue] of Object.entries(raw.ready))
       if (participant(idValue) && readyValue === true) ready[idValue] = true;
+  const players =
+    raw.players === undefined
+      ? undefined
+      : Array.isArray(raw.players) &&
+          raw.players.every(participant) &&
+          raw.players.length >= 2 &&
+          raw.players.length <= 8 &&
+          new Set(raw.players).size === raw.players.length
+        ? ([...raw.players] as ParticipantId[])
+        : null;
+  if (players === null) return null;
   return {
     id,
     matchId,
@@ -1473,6 +1974,7 @@ function normalizeOnlineRoundSummary(raw: unknown): OnlineRoundSummary | null {
     dealEndsAt,
     ready,
     deckRemaining,
+    ...(players ? { players } : {}),
   };
 }
 
@@ -1563,6 +2065,33 @@ export function normalizeCompetition(raw: unknown): Competition | null {
         return award ? [award] : [];
       })
     : undefined;
+  const groupTiebreaks: Record<string, GroupTiebreak> = {};
+  const rawGroups = raw.groupTiebreaks;
+  const groupEntries = isRecord(rawGroups)
+    ? Object.entries(rawGroups)
+    : Array.isArray(rawGroups)
+      ? rawGroups.flatMap((entry, index) => (entry == null ? [] : [[String(index), entry] as [string, unknown]]))
+      : [];
+  for (const [id, value] of groupEntries) {
+    if (
+      !/^[A-Za-z0-9:_-]{1,160}$/.test(id) ||
+      id === '__proto__' ||
+      id === 'constructor' ||
+      id === 'prototype'
+    )
+      fail('INVALID_STATE', `同分加賽識別碼 ${id} 不合法。`);
+    const group = normalizeGroupTiebreak(id, value);
+    if (!group) fail('INVALID_STATE', `同分加賽 ${id} 的資料格式錯誤。`);
+    groupTiebreaks[id] = group;
+  }
+  const activeTiebreakId =
+    typeof raw.activeTiebreakId === 'string' && raw.activeTiebreakId
+      ? raw.activeTiebreakId
+      : null;
+  if (activeTiebreakId && !groupTiebreaks[activeTiebreakId])
+    fail('INVALID_STATE', '活動中的同分加賽不存在。');
+  if (activeTiebreakId && groupTiebreaks[activeTiebreakId].status !== 'ACTIVE')
+    fail('INVALID_STATE', '已完成的同分加賽不能標示為活動中。');
   const normalized: Competition = {
     id: typeof raw.id === 'string' ? raw.id : '',
     eventId: typeof raw.eventId === 'string' ? raw.eventId : '',
@@ -1596,6 +2125,8 @@ export function normalizeCompetition(raw: unknown): Competition | null {
         ? raw.finalRanking.filter(participant)
         : null,
     ...(awards && awards.length ? { awards } : {}),
+    groupTiebreaks,
+    activeTiebreakId,
     audit: Array.isArray(raw.audit)
       ? raw.audit.filter(
           (value): value is CompetitionAudit => isCorrectionAudit(value) || isActionAudit(value),
@@ -1633,6 +2164,8 @@ export function createCompetition(event: EventSnapshot, now = Date.now()): Compe
     ranking: null,
     horseChallenge: null,
     finalRanking: null,
+    groupTiebreaks: {},
+    activeTiebreakId: null,
     audit: [],
     onlineRound: null,
   };
@@ -1667,6 +2200,9 @@ export function applyCompetitionCommand(
       break;
     case 'create-tiebreak':
       result = applyCreateTiebreak(competition, command, at);
+      break;
+    case 'start-group-tiebreak':
+      result = applyStartGroupTiebreak(competition, command, at);
       break;
     case 'confirm-ranking':
       result = applyConfirmRanking(competition, command, at);
