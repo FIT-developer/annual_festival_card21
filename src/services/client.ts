@@ -3,6 +3,7 @@ import { browserLocalPersistence, getAuth, onAuthStateChanged, setPersistence, s
 import { getDatabase, onValue, ref } from 'firebase/database';
 import { checkedInCount, initialEvent, isParticipantId, PARTICIPANTS, type EventSnapshot, type ParticipantId, type Role, type Session } from '../../shared/domain';
 import { normalizeCompetition, type Competition, type CompetitionCommand } from '../../shared/competition';
+import type { OwnHand } from '../../shared/online-game';
 import type { GameClient } from './game-client';
 import { DemoGameClient } from './demo';
 import { acceptsSnapshot } from './event-order';
@@ -28,6 +29,10 @@ class UnconfiguredClient implements GameClient {
   reset = this.draw;
   startCompetition = async (_event: EventSnapshot): Promise<Competition> => { throw new Error('活動尚未開放。'); };
   competitionCommand = async (_competition: Competition, _command: CompetitionCommand): Promise<Competition> => { throw new Error('活動尚未開放。'); };
+  dealRound = async (): Promise<Competition> => { throw new Error('活動尚未開放。'); };
+  getOwnHand = async (): Promise<OwnHand | null> => null;
+  completeHand = this.dealRound;
+  drawHorseCard = this.dealRound;
   serverNow = () => Date.now();
 }
 
@@ -136,6 +141,7 @@ class FirebaseGameClient implements GameClient {
     onError?: (error: Error) => void,
   ): () => void {
     let stopData = () => {};
+    let stopRecovery = () => {};
     let closed = false;
     let generation = 0;
     let current: Competition | null = null;
@@ -160,6 +166,7 @@ class FirebaseGameClient implements GameClient {
     const stopAuth = onAuthStateChanged(this.auth, (user) => {
       const authGeneration = ++generation;
       stopData();
+      stopRecovery();
       if (closed) return;
       current = null;
       if (!user) {
@@ -183,13 +190,34 @@ class FirebaseGameClient implements GameClient {
       // Realtime Database is the live source.  The status request covers the
       // initial permission/cache gap and also lets the Worker finalize a
       // response that arrived before the listener was attached.
-      void this.request<{ competition: unknown }>(`/api/competition/status?drawId=${encodeURIComponent(drawId)}`).then((response) => {
-        if (closed || authGeneration !== generation || this.auth.currentUser?.uid !== userUid) return;
-        deliver(normalizeCompetition(response.competition), authGeneration, false);
-      }).catch((error: unknown) => {
-        if (closed || authGeneration !== generation || this.auth.currentUser?.uid !== userUid) return;
-        onError?.(error instanceof Error ? error : new Error('競賽資料暫時無法取得，請稍後再試。'));
-      });
+      let recovering = false;
+      const recover = async (initial = false) => {
+        if (closed || authGeneration !== generation || this.auth.currentUser?.uid !== userUid || recovering) return;
+        if (!initial && (document.visibilityState === 'hidden' || current?.status === 'AWARDS')) return;
+        recovering = true;
+        try {
+          const response = await this.request<{ competition: unknown }>(`/api/competition/status?drawId=${encodeURIComponent(drawId)}`);
+          if (closed || authGeneration !== generation || this.auth.currentUser?.uid !== userUid) return;
+          deliver(normalizeCompetition(response.competition), authGeneration, false);
+        } catch (error) {
+          if (initial && !closed && authGeneration === generation && this.auth.currentUser?.uid === userUid)
+            onError?.(error instanceof Error ? error : new Error('競賽資料暫時無法取得，請稍後再試。'));
+        } finally {
+          recovering = false;
+        }
+      };
+      void recover(true);
+      // A private commit may succeed while publication to the public node
+      // fails. Recover without requiring players to reload the waiting screen.
+      const recoveryTimer = window.setInterval(() => void recover(), 10_000);
+      const onReturn = () => void recover();
+      document.addEventListener('visibilitychange', onReturn);
+      window.addEventListener('online', onReturn);
+      stopRecovery = () => {
+        window.clearInterval(recoveryTimer);
+        document.removeEventListener('visibilitychange', onReturn);
+        window.removeEventListener('online', onReturn);
+      };
     });
 
     return () => {
@@ -197,6 +225,7 @@ class FirebaseGameClient implements GameClient {
       generation++;
       stopAuth();
       stopData();
+      stopRecovery();
     };
   }
 
@@ -247,6 +276,42 @@ class FirebaseGameClient implements GameClient {
     if (!next || next.drawId !== competition.drawId || next.eventRound !== competition.eventRound) {
       throw new Error('競賽資料格式無效，請重新整理後再試。');
     }
+    return next;
+  }
+
+  async dealRound(competition: Competition, requestId: string): Promise<Competition> {
+    const matchId = competition.activeMatchId;
+    const match = matchId ? competition.matches[matchId] : null;
+    if (!matchId || !match) throw new Error('目前沒有可發牌的對決。');
+    const data = await this.request<{competition: unknown}>('/api/competition/deal', {
+      drawId: competition.drawId, expectedRound: competition.eventRound,
+      expectedVersion: competition.version, matchId, roundNumber: match.nextRound, requestId,
+    });
+    return this.checkedCompetition(data.competition, competition);
+  }
+
+  async getOwnHand(drawId: string): Promise<OwnHand | null> {
+    if (!isCompetitionDrawId(drawId)) throw new Error('分組識別碼格式不正確。');
+    return (await this.request<{hand: OwnHand | null}>(`/api/competition/hand?drawId=${encodeURIComponent(drawId)}`)).hand;
+  }
+
+  async completeHand(competition: Competition, roundId: string, pointIndex: 0 | 1): Promise<Competition> {
+    const data = await this.request<{competition: unknown}>('/api/competition/choose', {
+      drawId: competition.drawId, expectedRound: competition.eventRound, roundId, pointIndex,
+    });
+    return this.checkedCompetition(data.competition, competition);
+  }
+
+  async drawHorseCard(competition: Competition, cardIndex: number, requestId: string): Promise<Competition> {
+    const data = await this.request<{competition: unknown}>('/api/competition/horse-card', {
+      drawId: competition.drawId, expectedRound: competition.eventRound, cardIndex, requestId,
+    });
+    return this.checkedCompetition(data.competition, competition);
+  }
+
+  private checkedCompetition(raw: unknown, expected: Competition): Competition {
+    const next = normalizeCompetition(raw);
+    if (!next || next.drawId !== expected.drawId || next.eventRound !== expected.eventRound) throw new Error('競賽資料格式無效，請重新整理後再試。');
     return next;
   }
 }

@@ -1,10 +1,10 @@
 # 工程部尾牙｜決戰 21 點 × 黑馬逆襲
 
-這是一個給 9 位參加者與 1 位主持人的年末尾牙活動系統，包含圓桌分組、實體牌電子計分、跨組積分排名、黑馬挑戰與九份固定獎項。正式模式使用 Firebase Authentication + Realtime Database、Cloudflare Workers Free API，以及 GitHub Pages 前端；示範模式只存在於目前瀏覽器的 localStorage，不會連到正式資料。
+這是一個給 9 位參加者與 1 位主持人的年末尾牙活動系統，包含圓桌分組、線上發牌與選牌、即時計分、跨組積分排名、黑馬挑戰與九份固定獎項。正式模式使用 Firebase Authentication + Realtime Database、Cloudflare Workers Free API，以及 GitHub Pages 前端；示範模式只存在於目前瀏覽器的 localStorage，不會連到正式資料。
 
 本專案刻意不使用 Firebase Cloud Functions、Cloud Run、Firestore、Cloud Storage 或其他付費服務。Firebase 必須維持 Spark；Cloudflare Worker 必須維持 Free。`scripts/validate-free.mjs` 只檢查 repository 內的設定，Firebase/Cloudflare 帳戶方案仍要在控制台確認。
 
-競賽操作、牌面更正與資料鎖定請看 [v2.2 競賽操作說明](docs/competition-v2.2.md)。
+競賽操作與資料鎖定請看 [競賽操作說明](docs/competition-v2.2.md)，開發資料契約請看 [線上牌架構](docs/online-card-architecture.md)。最新線上牌需求已取代原 v2.2 的實體牌輸入。
 
 ## 需求
 
@@ -107,7 +107,9 @@ read -r -s -p '主持人新憑證：' CREDENTIAL; printf '\n'; printf '%s' "$CRE
 
 憑證更新會讓後續登入使用新值；已簽發的 ID token 仍依 Firebase token 有效期運作，必要時請讓使用者重新整理或重新登入。不要把新值貼到 issue、聊天或 shell history。`setup:firebase --reset-test-pins` 是明確的測試重設動作，會把 9 位參加者設為 `1111`、主持人設為 `host1111`。
 
-正式流程是 9 位參加者登入並報到，主持人登入後才能啟動分菜。抽籤由 Worker 產生，使用 RTDB ETag conditional write 只提交一次；揭曉動畫持續 14 秒，結果與分組由 Realtime Database 即時同步。原先的未來撲克牌玩法不在本版本範圍內。
+正式流程是 9 位參加者登入並報到，主持人登入後才能啟動分菜。抽籤由 Worker 產生，使用 RTDB ETag conditional write 只提交一次；揭曉動畫持續 14 秒，結果與分組由 Realtime Database 即時同步。
+
+分組揭曉後，主持人按粉綠色「開始黑熊組初賽」，再按「發牌」。出賽兩人在自己的裝置看到各自兩張牌，選一張作點數牌、另一張作花色牌並按「完成」；雙方完成後才公開四張及計分。每場使用一副 52 張牌，牌不足四張時由主持人按「洗牌」，保留積分與回合繼續。八人排名確認後，黑馬本人從八張牌背選一張，決定挑戰名次。
 
 ## 本機工具
 
@@ -127,4 +129,6 @@ npm run build
 - 不要把 Firebase Admin SDK 放進瀏覽器 bundle；只有本機 seed script 使用它。
 - Worker 的 service-account key 同時用於 custom-token signing 與 RTDB OAuth，必須只放在 Wrangler secret，並在輪替時重新部署。
 - RTDB client rules 禁止 client 寫入活動狀態；Worker 只暴露固定 API。登入 rate limit 儲存在 private RTDB path，避免用 Worker isolate memory 作為安全控制。
+- 牌堆、未公開牌及選擇保存於 `private/onlineGames/{drawId}`；正式前端無法直接讀取。手牌 API 只回登入者自己的牌，主持人與旁觀者取得 `null`。公開競賽節點在雙方完成後才包含牌面。
+- Demo 的私有資料仍存於同一瀏覽器，可由開發工具查看；正式模式由 Worker 與 RTDB 權限實施保密。Demo 多視窗使用各分頁身分，不能代表不同手機同步。
 - 四位 PIN 仍然是低熵憑證；維持 per-IP + per-identity rate limit，並在正式活動前更換初始測試值。

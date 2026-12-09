@@ -1,4 +1,5 @@
 import type { EventSnapshot, ParticipantId, Role, Session } from '../../shared/domain';
+import type { OwnHand } from '../../shared/online-game';
 import type { Competition, CompetitionCommand } from '../../shared/competition';
 
 export interface GameClient {
@@ -19,6 +20,10 @@ export interface GameClient {
   competitionCommand(competition: Competition, command: CompetitionCommand): Promise<Competition>;
   /** Only provided by the explicit local demo client. */
   fillDemoSeats?(): Promise<void>;
+  dealRound(competition: Competition, requestId: string): Promise<Competition>;
+  getOwnHand(drawId: string): Promise<OwnHand | null>;
+  completeHand(competition: Competition, roundId: string, pointIndex: 0 | 1): Promise<Competition>;
+  drawHorseCard(competition: Competition, cardIndex: number, requestId: string): Promise<Competition>;
   serverNow(): number;
 }
 

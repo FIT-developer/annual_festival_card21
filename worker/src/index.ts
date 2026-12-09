@@ -1,5 +1,25 @@
 import { importPKCS8, SignJWT } from 'jose';
-import { applyCompetitionCommand, CompetitionError, createCompetition, normalizeCompetition, parseCompetitionCommand, type Competition } from '../../shared/competition';
+import {
+  CompetitionError,
+  createCompetition,
+  normalizeCompetition,
+  parseCompetitionCommand,
+  type Competition,
+  type CompetitionCommand,
+} from '../../shared/competition';
+import {
+  applyHostCommand as applyOnlineHostCommand,
+  confirmChoice as confirmOnlineChoice,
+  createOnlineGame,
+  dealRound as dealOnlineRound,
+  drawHorseCard as drawOnlineHorseCard,
+  getOwnHand as getOnlineOwnHand,
+  normalizeOnlineGame,
+  projectCompetition,
+  OnlineGameError,
+  type OnlineGame,
+  type OwnHand,
+} from '../../shared/online-game';
 import {
   DRAW_DURATION_MS,
   DRAW_SLOTS,
@@ -78,6 +98,8 @@ const IP_ATTEMPTS = 100;
 const CAS_RETRIES = 6;
 const MAX_BODY_BYTES = 16 * 1024;
 const MAX_EVENT_BYTES = 64 * 1024;
+const MAX_PUBLIC_COMPETITION_BYTES = 512 * 1024;
+const MAX_PRIVATE_ONLINE_GAME_BYTES = 1024 * 1024;
 const FIREBASE_TOKEN_AUDIENCE = 'https://identitytoolkit.googleapis.com/google.identity.identitytoolkit.v1.IdentityToolkit';
 const OAUTH_TOKEN_URL = 'https://oauth2.googleapis.com/token';
 // Least-privilege scopes for Firebase Realtime Database REST plus the service
@@ -455,8 +477,22 @@ function eventBytes(event: EventSnapshot): number {
   return new TextEncoder().encode(JSON.stringify(event)).byteLength;
 }
 
+function valueBytes(value: unknown): number {
+  return new TextEncoder().encode(JSON.stringify(value)).byteLength;
+}
+
 function assertEventSize(event: EventSnapshot): void {
   if (eventBytes(event) > MAX_EVENT_BYTES) throw new ApiError('INTERNAL_ERROR', '活動資料超過安全限制。', 500);
+}
+
+function assertPublicCompetitionSize(competition: Competition): void {
+  if (valueBytes(competition) > MAX_PUBLIC_COMPETITION_BYTES)
+    throw new ApiError('CONFLICT', '競賽紀錄已達容量上限，請保留現有戰績並聯絡管理者。', 409);
+}
+
+function assertPrivateOnlineGameSize(game: OnlineGame): void {
+  if (valueBytes(game) > MAX_PRIVATE_ONLINE_GAME_BYTES)
+    throw new ApiError('CONFLICT', '私人牌局資料已達容量上限，請保留現有戰績並聯絡管理者。', 409);
 }
 
 class ServiceAccountClient {
@@ -863,63 +899,443 @@ class AnnualFestivalService {
       throw new ApiError('BAD_REQUEST', '請確認重置指令與活動輪次。', 400);
     }
     const expectedRound = body.expectedRound as number;
-    const event = await this.eventCas((current) => {
+    const event = await this.eventCas(async (current) => {
       if (current.round !== expectedRound) throw new ApiError('ROUND_CONFLICT', '活動輪次已變更，請重新整理後再試。', 409);
       if (current.competitionId) throw new ApiError('CONFLICT', '競賽已建立，不能使用分菜重置清除分組。戰績與分組已鎖定。', 409);
+      // A worker restart or a failed start may leave the event claim behind
+      // from the previous request.  Conversely, a legacy public competition
+      // may exist without the claim.  In both cases reset must remain a
+      // destructive operation only before any competition aggregate exists.
+      if (current.draw && await this.hasCompetitionDocument(current.draw.id))
+        throw new ApiError('CONFLICT', '競賽已建立，不能使用分菜重置清除分組。戰績與分組已鎖定。', 409);
       return { ...initialEvent(this.serverTime()), round: current.round + 1, updatedAt: this.serverTime() };
     });
     return makeResponse({ event, serverTime: this.serverTime() }, 200, request, this.env);
   }
 
-  private async competition(request: Request, action: 'status' | 'start' | 'command'): Promise<Response> {
+  private onlineGamePath(drawId: string): string {
+    return `private/onlineGames/${drawId}`;
+  }
+
+  private publicCompetitionPath(drawId: string): string {
+    return `competitions/${drawId}`;
+  }
+
+  private async readOnlineGame(drawId: string): Promise<RtdbRead<OnlineGame | null>> {
+    const current = await this.rtdb.read<unknown>(this.onlineGamePath(drawId), true);
+    if (current.value === null || current.value === undefined)
+      return { value: null, etag: current.etag };
+    if (valueBytes(current.value) > MAX_PRIVATE_ONLINE_GAME_BYTES)
+      throw new ApiError('CONFLICT', '私人牌局資料已達容量上限，請保留現有戰績並聯絡管理者。', 409);
+    let game: OnlineGame | null;
+    try {
+      game = normalizeOnlineGame(current.value);
+    } catch (error) {
+      if (error instanceof OnlineGameError)
+        throw new ApiError('CONFLICT', '私人牌局資料格式需要檢查，已保留原資料。', 409);
+      throw error;
+    }
+    if (!game) throw new ApiError('CONFLICT', '私人牌局資料格式需要檢查，已保留原資料。', 409);
+    assertPrivateOnlineGameSize(game);
+    return { value: game, etag: current.etag };
+  }
+
+  private async readPublicCompetition(drawId: string): Promise<RtdbRead<Competition | null>> {
+    const current = await this.rtdb.read<unknown>(this.publicCompetitionPath(drawId), true);
+    if (current.value === null || current.value === undefined)
+      return { value: null, etag: current.etag };
+    if (valueBytes(current.value) > MAX_PUBLIC_COMPETITION_BYTES)
+      throw new ApiError('CONFLICT', '競賽紀錄已達容量上限，請保留現有戰績並聯絡管理者。', 409);
+    let competition: Competition | null;
+    try {
+      competition = normalizeCompetition(current.value);
+    } catch (error) {
+      if (error instanceof CompetitionError)
+        throw new ApiError('CONFLICT', '競賽紀錄格式需要檢查，已保留原資料。', 409);
+      throw error;
+    }
+    if (!competition) throw new ApiError('CONFLICT', '競賽紀錄格式需要檢查，已保留原資料。', 409);
+    assertPublicCompetitionSize(competition);
+    return { value: competition, etag: current.etag };
+  }
+
+  private validateCompetitionBinding(
+    competition: Competition,
+    drawId: string,
+    event: EventSnapshot,
+  ): void {
+    if (
+      competition.drawId !== drawId ||
+      competition.eventRound !== event.round ||
+      competition.eventId !== EVENT_ID
+    )
+      throw new ApiError('CONFLICT', '競賽與分組資料不一致，請聯絡管理者。', 409);
+  }
+
+  private validateOnlineGameBinding(game: OnlineGame, drawId: string, event: EventSnapshot): void {
+    if (!game.competition) throw new ApiError('CONFLICT', '私人牌局缺少競賽資料。', 409);
+    this.validateCompetitionBinding(game.competition, drawId, event);
+  }
+
+  private assertDrawAndRound(
+    event: EventSnapshot,
+    drawId: string,
+    expectedRound: unknown,
+  ): void {
+    if (!Number.isInteger(expectedRound) || (expectedRound as number) < 1)
+      throw new ApiError('BAD_REQUEST', '請提供活動輪次。', 400);
+    if (event.draw?.id !== drawId || event.round !== expectedRound)
+      throw new ApiError('ROUND_CONFLICT', '分組輪次已變更，請重新整理。', 409);
+  }
+
+  private async hasCompetitionDocument(drawId: string): Promise<boolean> {
+    const privateDocument = await this.rtdb.read<unknown>(this.onlineGamePath(drawId), false);
+    if (privateDocument.value !== null && privateDocument.value !== undefined) return true;
+    const publicDocument = await this.rtdb.read<unknown>(this.publicCompetitionPath(drawId), false);
+    return publicDocument.value !== null && publicDocument.value !== undefined;
+  }
+
+  /**
+   * Create/migrate the private aggregate without ever replacing an existing
+   * private document.  A legacy public competition is the migration source;
+   * its assignments, matches, history and version remain intact.
+   */
+  private async ensureOnlineGame(drawId: string, event: EventSnapshot): Promise<OnlineGame> {
+    for (let attempt = 0; attempt < CAS_RETRIES; attempt += 1) {
+      const current = await this.readOnlineGame(drawId);
+      if (current.value) {
+        this.validateOnlineGameBinding(current.value, drawId, event);
+        return current.value;
+      }
+      const publicCurrent = await this.readPublicCompetition(drawId);
+      let base = publicCurrent.value;
+      if (base) this.validateCompetitionBinding(base, drawId, event);
+      if (!base) base = createCompetition(event, this.serverTime());
+      const candidate = createOnlineGame(base);
+      assertPrivateOnlineGameSize(candidate);
+      if (await this.rtdb.write(this.onlineGamePath(drawId), candidate, current.etag)) return candidate;
+    }
+    throw new ApiError('CONFLICT', '其他裝置正在建立競賽，請稍後再試。', 409);
+  }
+
+  /** Publish only a newer projection.  A slow request can never roll public
+   * state backwards after a newer private CAS has succeeded. */
+  private async publishProjection(game: OnlineGame): Promise<boolean> {
+    const projection = projectCompetition(game);
+    assertPublicCompetitionSize(projection);
+    for (let attempt = 0; attempt < CAS_RETRIES; attempt += 1) {
+      const current = await this.readPublicCompetition(projection.drawId);
+      if (
+        current.value &&
+        (current.value.drawId !== projection.drawId ||
+          current.value.eventId !== projection.eventId ||
+          current.value.eventRound !== projection.eventRound)
+      )
+        throw new ApiError('CONFLICT', '競賽與分組資料不一致，請聯絡管理者。', 409);
+      if (current.value && current.value.version >= projection.version) return true;
+      if (await this.rtdb.write(this.publicCompetitionPath(projection.drawId), projection, current.etag)) return true;
+    }
+    return false;
+  }
+
+  /** Projection is a cache of the private authority; a failed publication
+   * must never roll back or discard a successful private update. */
+  private async publishProjectionBestEffort(game: OnlineGame): Promise<void> {
+    try {
+      await this.publishProjection(game);
+    } catch {
+      // status can repair the projection later.  Deliberately do not include
+      // private state, card values, or upstream response data in logs/errors.
+    }
+  }
+
+  private async migrateOrReadOnlineGame(
+    drawId: string,
+    event: EventSnapshot,
+    allowCreate: boolean,
+  ): Promise<OnlineGame | null> {
+    const privateCurrent = await this.readOnlineGame(drawId);
+    if (privateCurrent.value) {
+      this.validateOnlineGameBinding(privateCurrent.value, drawId, event);
+      return privateCurrent.value;
+    }
+    const publicCurrent = await this.readPublicCompetition(drawId);
+    if (publicCurrent.value) {
+      this.validateCompetitionBinding(publicCurrent.value, drawId, event);
+      return this.ensureOnlineGame(drawId, event);
+    }
+    if (allowCreate) return this.ensureOnlineGame(drawId, event);
+    return null;
+  }
+
+  private async mutateOnlineGame(
+    drawId: string,
+    event: EventSnapshot,
+    mutator: (game: OnlineGame) => OnlineGame,
+    expectedVersion?: number,
+    allowVersionMismatchReplay = false,
+  ): Promise<{ game: OnlineGame; changed: boolean }> {
+    for (let attempt = 0; attempt < CAS_RETRIES; attempt += 1) {
+      const current = await this.readOnlineGame(drawId);
+      if (!current.value) throw new ApiError('NOT_READY', '請先建立本輪競賽。', 409);
+      this.validateOnlineGameBinding(current.value, drawId, event);
+      const beforeVersion = current.value.competition.version;
+      if (
+        expectedVersion !== undefined &&
+        expectedVersion !== beforeVersion &&
+        !allowVersionMismatchReplay
+      )
+        throw new ApiError('CONFLICT', '競賽資料已更新，請確認最新內容後再提交。', 409);
+      const candidate = mutator(current.value);
+      if (!candidate || !candidate.competition)
+        throw new ApiError('CONFLICT', '私人牌局更新結果無效。', 409);
+      const changed = candidate.competition.version !== beforeVersion;
+      if (!changed) return { game: current.value, changed: false };
+      if (expectedVersion !== undefined && expectedVersion !== beforeVersion)
+        throw new ApiError('CONFLICT', '競賽資料已更新，請確認最新內容後再提交。', 409);
+      assertPrivateOnlineGameSize(candidate);
+      if (await this.rtdb.write(this.onlineGamePath(drawId), candidate, current.etag))
+        return { game: candidate, changed: true };
+    }
+    throw new ApiError('CONFLICT', '其他裝置正在更新牌局，請稍後再試。', 409);
+  }
+
+  private async competitionStatus(
+    request: Request,
+    drawId: string,
+    event: EventSnapshot,
+  ): Promise<Response> {
+    if (event.draw?.id !== drawId)
+      throw new ApiError('ROUND_CONFLICT', '分組輪次已變更，請重新整理。', 409);
+    // A status read is also the repair path for a projection that was not
+    // published after a private CAS.  If only a legacy public document exists,
+    // migrate it first so future deals/choices have one authority.
+    const game = await this.migrateOrReadOnlineGame(
+      drawId,
+      event,
+      event.competitionId === drawId,
+    );
+    if (!game) return makeResponse({ competition: null, serverTime: this.serverTime() }, 200, request, this.env);
+    await this.publishProjectionBestEffort(game);
+    return makeResponse({ competition: projectCompetition(game), serverTime: this.serverTime() }, 200, request, this.env);
+  }
+
+  private async competitionStart(
+    request: Request,
+    drawId: string,
+    expectedRound: number,
+    event: EventSnapshot,
+  ): Promise<Response> {
+    // Claim on the SAME CAS node as reset, before creating separate history.
+    // If creation is interrupted, retry repairs the missing document safely.
+    event = await this.eventCas((current) => {
+      this.assertDrawAndRound(current, drawId, expectedRound);
+      if (!current.draw || this.serverTime() < current.draw.revealAt)
+        throw new ApiError('NOT_READY', '分菜揭曉後才能開始競賽。', 409);
+      if (current.competitionId && current.competitionId !== drawId)
+        throw new ApiError('CONFLICT', '競賽已綁定其他分組。', 409);
+      return { ...current, phase: 'REVEALED', competitionId: drawId, updatedAt: this.serverTime() };
+    });
+    const game = await this.ensureOnlineGame(drawId, event);
+    await this.publishProjectionBestEffort(game);
+    return makeResponse({ competition: projectCompetition(game), serverTime: this.serverTime() }, 200, request, this.env);
+  }
+
+  private async competitionDeal(request: Request): Promise<Response> {
+    const { session } = await this.authenticate(request);
+    if (session.role !== 'host') throw new ApiError('FORBIDDEN', '只有主持人可以發牌。', 403);
+    const body = await readJsonBody(request);
+    const drawId = body.drawId;
+    if (typeof drawId !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(drawId))
+      throw new ApiError('BAD_REQUEST', '請提供有效的分組識別碼。', 400);
+    this.assertDealBody(body);
+    const event = (await this.eventRead()).value;
+    this.assertDrawAndRound(event, drawId, body.expectedRound);
+    if (event.competitionId !== drawId)
+      throw new ApiError('NOT_READY', '請先建立本輪競賽。', 409);
+    await this.ensureOnlineGame(drawId, event);
+    const result = await this.mutateOnlineGame(
+      drawId,
+      event,
+      (game) => dealOnlineRound(
+        game,
+        {
+          matchId: body.matchId as string,
+          roundNumber: body.roundNumber as number,
+          requestId: body.requestId as string,
+        },
+        this.serverTime(),
+        this.deps.randomBytes,
+      ),
+      body.expectedVersion as number,
+      true,
+    );
+    await this.publishProjectionBestEffort(result.game);
+    return makeResponse({ competition: projectCompetition(result.game), serverTime: this.serverTime() }, 200, request, this.env);
+  }
+
+  private assertDealBody(body: Record<string, unknown>): void {
+    if (!Number.isInteger(body.expectedRound) || (body.expectedRound as number) < 1)
+      throw new ApiError('BAD_REQUEST', '請提供活動輪次。', 400);
+    if (!Number.isInteger(body.expectedVersion) || (body.expectedVersion as number) < 0)
+      throw new ApiError('BAD_REQUEST', '請提供競賽版本。', 400);
+    if (typeof body.matchId !== 'string' || !/^[A-Za-z0-9:_-]{1,160}$/.test(body.matchId))
+      throw new ApiError('BAD_REQUEST', '請提供有效的比賽識別碼。', 400);
+    if (!Number.isInteger(body.roundNumber) || (body.roundNumber as number) < 1)
+      throw new ApiError('BAD_REQUEST', '請提供有效的回合編號。', 400);
+    if (
+      typeof body.requestId !== 'string' ||
+      !/^[A-Za-z0-9_-]{1,100}$/.test(body.requestId) ||
+      ['__proto__', 'constructor', 'prototype'].includes(body.requestId)
+    )
+      throw new ApiError('BAD_REQUEST', '請提供有效的發牌請求識別碼。', 400);
+  }
+
+  private async competitionHand(request: Request): Promise<Response> {
+    const { session } = await this.authenticate(request);
+    const drawId = new URL(request.url).searchParams.get('drawId');
+    if (typeof drawId !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(drawId))
+      throw new ApiError('BAD_REQUEST', '請提供有效的分組識別碼。', 400);
+    const event = (await this.eventRead()).value;
+    if (event.draw?.id !== drawId)
+      throw new ApiError('ROUND_CONFLICT', '分組輪次已變更，請重新整理。', 409);
+    const current = await this.readOnlineGame(drawId);
+    let hand: OwnHand | null = null;
+    if (current.value) {
+      this.validateOnlineGameBinding(current.value, drawId, event);
+      hand = getOnlineOwnHand(current.value, session);
+    }
+    return makeResponse({ hand, serverTime: this.serverTime() }, 200, request, this.env);
+  }
+
+  private async competitionChoose(request: Request): Promise<Response> {
+    const { session } = await this.authenticate(request);
+    if (session.role !== 'participant' || !session.participantId)
+      throw new ApiError('FORBIDDEN', '只有參賽者可以完成選牌。', 403);
+    const body = await readJsonBody(request);
+    const drawId = body.drawId;
+    if (typeof drawId !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(drawId))
+      throw new ApiError('BAD_REQUEST', '請提供有效的分組識別碼。', 400);
+    if (!Number.isInteger(body.expectedRound) || (body.expectedRound as number) < 1)
+      throw new ApiError('BAD_REQUEST', '請提供活動輪次。', 400);
+    if (typeof body.roundId !== 'string' || !/^[A-Za-z0-9:_-]{1,160}$/.test(body.roundId))
+      throw new ApiError('BAD_REQUEST', '請提供有效的回合識別碼。', 400);
+    // `0` is a real card choice.  Never use truthiness for this field.
+    if (body.pointIndex !== 0 && body.pointIndex !== 1)
+      throw new ApiError('BAD_REQUEST', '請選擇點數牌。', 400);
+    const event = (await this.eventRead()).value;
+    this.assertDrawAndRound(event, drawId, body.expectedRound);
+    if (event.competitionId !== drawId)
+      throw new ApiError('NOT_READY', '請先建立本輪競賽。', 409);
+    await this.ensureOnlineGame(drawId, event);
+    const result = await this.mutateOnlineGame(
+      drawId,
+      event,
+      (game) => confirmOnlineChoice(
+        game,
+        session.participantId!,
+        body.roundId as string,
+        body.pointIndex as 0 | 1,
+        this.serverTime(),
+      ),
+    );
+    await this.publishProjectionBestEffort(result.game);
+    return makeResponse({ competition: projectCompetition(result.game), serverTime: this.serverTime() }, 200, request, this.env);
+  }
+
+  private async competitionHorseCard(request: Request): Promise<Response> {
+    const { session } = await this.authenticate(request);
+    if (session.role !== 'participant' || !session.participantId)
+      throw new ApiError('FORBIDDEN', '只有參賽者可以抽取黑馬挑戰牌。', 403);
+    const body = await readJsonBody(request);
+    const drawId = body.drawId;
+    if (typeof drawId !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(drawId))
+      throw new ApiError('BAD_REQUEST', '請提供有效的分組識別碼。', 400);
+    if (!Number.isInteger(body.expectedRound) || (body.expectedRound as number) < 1)
+      throw new ApiError('BAD_REQUEST', '請提供活動輪次。', 400);
+    if (!Number.isInteger(body.cardIndex) || (body.cardIndex as number) < 0 || (body.cardIndex as number) > 7)
+      throw new ApiError('BAD_REQUEST', '請提供有效的黑馬挑戰牌位置。', 400);
+    if (
+      typeof body.requestId !== 'string' ||
+      !/^[A-Za-z0-9_-]{1,100}$/.test(body.requestId) ||
+      ['__proto__', 'constructor', 'prototype'].includes(body.requestId)
+    )
+      throw new ApiError('BAD_REQUEST', '請提供有效的抽牌請求識別碼。', 400);
+    const event = (await this.eventRead()).value;
+    this.assertDrawAndRound(event, drawId, body.expectedRound);
+    if (event.competitionId !== drawId)
+      throw new ApiError('NOT_READY', '請先建立本輪競賽。', 409);
+    await this.ensureOnlineGame(drawId, event);
+    const current = await this.readOnlineGame(drawId);
+    if (!current.value) throw new ApiError('NOT_READY', '請先建立本輪競賽。', 409);
+    this.validateOnlineGameBinding(current.value, drawId, event);
+    if (current.value.competition.horseId !== session.participantId)
+      throw new ApiError('FORBIDDEN', '只有黑馬本人可以抽取挑戰牌。', 403);
+    const result = await this.mutateOnlineGame(
+      drawId,
+      event,
+      (game) => drawOnlineHorseCard(
+        game,
+        session.participantId!,
+        body.cardIndex as number,
+        body.requestId as string,
+        this.serverTime(),
+        this.deps.randomBytes,
+      ),
+    );
+    await this.publishProjectionBestEffort(result.game);
+    return makeResponse({ competition: projectCompetition(result.game), serverTime: this.serverTime() }, 200, request, this.env);
+  }
+
+  private async competitionCommand(request: Request): Promise<Response> {
+    const { session } = await this.authenticate(request);
+    if (session.role !== 'host') throw new ApiError('FORBIDDEN', '只有主持人可以操作競賽。', 403);
+    const body = await readJsonBody(request);
+    const drawId = body.drawId;
+    if (typeof drawId !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(drawId))
+      throw new ApiError('BAD_REQUEST', '請提供有效的分組識別碼。', 400);
+    if (!Number.isInteger(body.expectedRound) || (body.expectedRound as number) < 1)
+      throw new ApiError('BAD_REQUEST', '請提供活動輪次。', 400);
+    if (!Number.isInteger(body.expectedVersion) || (body.expectedVersion as number) < 0)
+      throw new ApiError('BAD_REQUEST', '請提供競賽版本。', 400);
+    const command = parseCompetitionCommand(body.command);
+    // Manual card submission/correction is intentionally no longer an online
+    // authority.  The only score-producing operation is the second private
+    // choice, which calls the shared reducer inside confirmChoice.
+    if (command.type === 'submit-round' || command.type === 'correct-round')
+      throw new ApiError('BAD_REQUEST', '線上牌局必須由雙方完成選牌，不能直接提交牌面。', 400);
+    const event = (await this.eventRead()).value;
+    this.assertDrawAndRound(event, drawId, body.expectedRound);
+    if (event.competitionId !== drawId)
+      throw new ApiError('NOT_READY', '請先建立本輪競賽。', 409);
+    await this.ensureOnlineGame(drawId, event);
+    const result = await this.mutateOnlineGame(
+      drawId,
+      event,
+      (game) => applyOnlineHostCommand(game, command, this.serverTime(), this.deps.randomBytes),
+      body.expectedVersion as number,
+    );
+    await this.publishProjectionBestEffort(result.game);
+    return makeResponse({ competition: projectCompetition(result.game), serverTime: this.serverTime() }, 200, request, this.env);
+  }
+
+  private async competition(request: Request, action: 'status' | 'start'): Promise<Response> {
     requireConfigured(this.env);
     const { session } = await this.authenticate(request);
-    if (action !== 'status' && session.role !== 'host') throw new ApiError('FORBIDDEN', '只有主持人可以操作競賽。', 403);
+    if (action !== 'status' && session.role !== 'host')
+      throw new ApiError('FORBIDDEN', '只有主持人可以操作競賽。', 403);
     const body = action === 'status' ? null : await readJsonBody(request);
     const drawId = action === 'status' ? new URL(request.url).searchParams.get('drawId') : body?.drawId;
-    if (typeof drawId !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(drawId)) throw new ApiError('BAD_REQUEST', '請提供有效的分組識別碼。', 400);
-    let event = (await this.eventRead()).value;
-    const assertBinding = (candidate: EventSnapshot) => {
-      if (candidate.draw?.id !== drawId || (body && candidate.round !== body.expectedRound)) throw new ApiError('ROUND_CONFLICT', '分組輪次已變更，請重新整理。', 409);
-    };
-    assertBinding(event);
+    if (typeof drawId !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(drawId))
+      throw new ApiError('BAD_REQUEST', '請提供有效的分組識別碼。', 400);
+    const event = (await this.eventRead()).value;
+    if (action === 'status') return this.competitionStatus(request, drawId, event);
     if (action === 'start') {
-      // Claim on the SAME CAS node as reset, before creating separate history.
-      // If creation is interrupted, retry repairs the missing document safely.
-      event = await this.eventCas((current) => {
-        assertBinding(current);
-        if (!current.draw || this.serverTime() < current.draw.revealAt) throw new ApiError('NOT_READY', '分菜揭曉後才能開始競賽。', 409);
-        if (current.competitionId && current.competitionId !== drawId) throw new ApiError('CONFLICT', '競賽已綁定其他分組。', 409);
-        return { ...current, phase: 'REVEALED', competitionId: drawId, updatedAt: this.serverTime() };
-      });
+      if (!body || !Number.isInteger(body.expectedRound))
+        throw new ApiError('BAD_REQUEST', '請提供活動輪次。', 400);
+      return this.competitionStart(request, drawId, body.expectedRound as number, event);
     }
-    const path = `competitions/${drawId}`;
-    for (let attempt = 0; attempt < CAS_RETRIES; attempt++) {
-      const current = await this.rtdb.read<unknown>(path, true);
-      const competition = normalizeCompetition(current.value);
-      if (current.value != null && !competition) throw new ApiError('CONFLICT', '競賽紀錄格式需要檢查，已保留原資料。', 409);
-      if (competition && (competition.drawId !== drawId || competition.eventRound !== event.round || competition.eventId !== EVENT_ID)) throw new ApiError('CONFLICT', '競賽與分組資料不一致，請聯絡管理者。', 409);
-      if (action === 'status') return makeResponse({ competition, serverTime: this.serverTime() }, 200, request, this.env);
-      let next: Competition;
-      if (action === 'start') {
-        if (competition) return makeResponse({ competition, serverTime: this.serverTime() }, 200, request, this.env);
-        next = createCompetition(event, this.serverTime());
-      } else {
-        if (!competition || event.competitionId !== drawId) throw new ApiError('NOT_READY', '請先建立本輪競賽。', 409);
-        if (!Number.isInteger(body?.expectedVersion)) throw new ApiError('BAD_REQUEST', '請提供競賽版本。', 400);
-        const command = parseCompetitionCommand(body?.command);
-        if (body!.expectedVersion !== competition.version && command.type !== 'submit-round') throw new ApiError('CONFLICT', '競賽資料已更新，請確認最新內容後再提交。', 409);
-        // The engine recognizes an identical saved round before any mutation.
-        // This lets lost-response retries succeed even after another update.
-        const candidate = applyCompetitionCommand(competition, command, this.serverTime());
-        if (candidate === competition || candidate.version === competition.version) return makeResponse({ competition, serverTime: this.serverTime() }, 200, request, this.env);
-        if (body!.expectedVersion !== competition.version) throw new ApiError('CONFLICT', '競賽資料已更新，請確認最新內容後再提交。', 409);
-        next = candidate;
-      }
-      if (new TextEncoder().encode(JSON.stringify(next)).byteLength > 512 * 1024) throw new ApiError('CONFLICT', '競賽紀錄已達容量上限，請保留現有戰績並聯絡管理者。', 409);
-      if (await this.rtdb.write(path, next, current.etag)) return makeResponse({ competition: next, serverTime: this.serverTime() }, 200, request, this.env);
-    }
-    throw new ApiError('CONFLICT', '其他裝置正在更新競賽，請確認最新資料後再試。', 409);
+    throw new ApiError('INTERNAL_ERROR', '無法解析競賽操作。', 500);
   }
 
   async handle(request: Request): Promise<Response> {
@@ -954,12 +1370,17 @@ class AnnualFestivalService {
       if (url.pathname === '/api/event/reset' && request.method === 'POST') return await this.reset(request);
       if (url.pathname === '/api/competition/status' && request.method === 'GET') return await this.competition(request, 'status');
       if (url.pathname === '/api/competition/start' && request.method === 'POST') return await this.competition(request, 'start');
-      if (url.pathname === '/api/competition/command' && request.method === 'POST') return await this.competition(request, 'command');
-      const knownPath = ['/api/auth/participant', '/api/auth/host', '/api/session', '/api/event/status', '/api/event/check-in', '/api/event/draw', '/api/event/reset', '/api/competition/status', '/api/competition/start', '/api/competition/command'].includes(url.pathname);
+      if (url.pathname === '/api/competition/command' && request.method === 'POST') return await this.competitionCommand(request);
+      if (url.pathname === '/api/competition/deal' && request.method === 'POST') return await this.competitionDeal(request);
+      if (url.pathname === '/api/competition/hand' && request.method === 'GET') return await this.competitionHand(request);
+      if (url.pathname === '/api/competition/choose' && request.method === 'POST') return await this.competitionChoose(request);
+      if (url.pathname === '/api/competition/horse-card' && request.method === 'POST') return await this.competitionHorseCard(request);
+      const knownPath = ['/api/auth/participant', '/api/auth/host', '/api/session', '/api/event/status', '/api/event/check-in', '/api/event/draw', '/api/event/reset', '/api/competition/status', '/api/competition/start', '/api/competition/command', '/api/competition/deal', '/api/competition/hand', '/api/competition/choose', '/api/competition/horse-card'].includes(url.pathname);
       if (knownPath) return errorResponse(new ApiError('METHOD_NOT_ALLOWED', '此方法不被支援。', 405), request, this.env);
       return errorResponse(new ApiError('NOT_FOUND', '找不到要求的路徑。', 404), request, this.env);
     } catch (error) {
       if (error instanceof CompetitionError) return errorResponse(new ApiError('CONFLICT', error.message, 409), request, this.env);
+      if (error instanceof OnlineGameError) return errorResponse(new ApiError('CONFLICT', error.message, 409), request, this.env);
       return errorResponse(error, request, this.env);
     }
   }

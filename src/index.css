@@ -814,3 +814,12 @@ a { color: inherit; }
 
 .table-stage.is-compact .seat-nameplate__avatar { display: none; }
 .table-stage.is-compact .seat-nameplate { width: max-content; min-width: 58px; max-width: none; grid-template-columns: max-content; }
+
+/* Main transition into the card game: powder mint with dark, high-contrast text. */
+.festival-view-nav button.festival-view-nav__competition,
+.festival-view-nav button.festival-view-nav__competition[aria-pressed="true"],
+.button.button--mint { border:1px solid #75aa90; background:#d5f2e2; color:#174d3b; box-shadow:0 7px 16px rgba(31,104,72,.12); }
+.festival-view-nav button.festival-view-nav__competition:hover,
+.button.button--mint:hover:not(:disabled) { border-color:#326e52; background:#bee8cf; color:#123d2e; }
+.festival-view-nav button.festival-view-nav__competition:focus-visible,
+.button.button--mint:focus-visible { outline:3px solid #17694d; outline-offset:3px; }

@@ -1,5 +1,6 @@
 import { checkedInCount, DRAW_DURATION_MS, DRAW_SLOTS, initialEvent, PARTICIPANTS, visiblePhase, type EventSnapshot, type GroupId, type ParticipantId, type Role, type Session } from '../../shared/domain';
-import { applyCompetitionCommand, createCompetition, normalizeCompetition, type Competition, type CompetitionCommand } from '../../shared/competition';
+import { createCompetition, normalizeCompetition, type Competition, type CompetitionCommand } from '../../shared/competition';
+import { applyHostCommand, createOnlineGame, normalizeOnlineGame, projectCompetition, dealRound as dealOnlineRound, confirmChoice, drawHorseCard as drawOnlineHorseCard, getOwnHand as selectOwnHand, type OnlineGame, type OwnHand } from '../../shared/online-game';
 import type { GameClient } from './game-client';
 
 const EVENT_KEY = 'festival:demo:event:v1';
@@ -85,6 +86,35 @@ export class DemoGameClient implements GameClient {
     this.channel?.postMessage({ type: 'competition', drawId: competition.drawId } satisfies DemoChannelMessage);
     this.deliverCompetition(competition.drawId);
     return competition;
+  }
+
+  private onlineKey(drawId: string) { return `festival:demo:online:${drawId}:v1`; }
+
+  private readOnline(drawId: string): OnlineGame | null {
+    const raw = localStorage.getItem(this.onlineKey(drawId));
+    if (raw === null) return null;
+    try { const state = normalizeOnlineGame(JSON.parse(raw)); if (!state) throw new Error('invalid state'); return state; }
+    catch { throw new Error('示範牌局紀錄格式需要檢查，已保留原資料。'); }
+  }
+
+  private ensureOnline(competition: Competition): OnlineGame {
+    const current = this.readOnline(competition.drawId);
+    if (current) {
+      if (current.competition.version < competition.version) throw new Error('牌局紀錄已更新，請重新整理並核對目前進度。');
+      return current;
+    }
+    return createOnlineGame(competition);
+  }
+
+  private saveOnline(state: OnlineGame): Competition {
+    if (new TextEncoder().encode(JSON.stringify(state)).byteLength > 1024 * 1024) throw new Error('牌局紀錄已達容量上限，請保留現有資料。');
+    localStorage.setItem(this.onlineKey(state.competition.drawId), JSON.stringify(state));
+    return this.saveCompetition(projectCompetition(state));
+  }
+
+  private requireBinding(competition: Competition) {
+    const event = this.read();
+    if (!event.draw || event.draw.id !== competition.drawId || event.round !== competition.eventRound || event.competitionId !== competition.drawId) throw new Error('分組輪次已變更，請重新整理。');
   }
 
   private deliverCompetition(drawId: string) {
@@ -224,29 +254,65 @@ export class DemoGameClient implements GameClient {
         this.save(claimed);
       }
       const existing = this.readCompetition(requestedDrawId);
-      if (existing) return existing;
+      if (existing) return this.saveOnline(this.ensureOnline(existing));
       if (localStorage.getItem(competitionKey(requestedDrawId)) !== null) throw new Error('示範競賽紀錄格式需要檢查，已保留原資料。');
-      return this.saveCompetition(createCompetition(claimed, Date.now()));
+      return this.saveOnline(createOnlineGame(createCompetition(claimed, Date.now())));
     });
   }
 
   async competitionCommand(competition: Competition, command: CompetitionCommand): Promise<Competition> {
     return this.withMutationLock(() => {
-      this.requireHost();
-      if (!isCompetitionDrawId(competition.drawId)) throw new Error('分組識別碼格式不正確。');
-      const event = this.read();
-      if (!event.draw || event.draw.id !== competition.drawId || event.round !== competition.eventRound || event.competitionId !== competition.drawId) {
-        throw new Error('分組輪次已變更，請重新整理。');
-      }
-      const current = this.readCompetition(competition.drawId);
-      if (!current) throw new Error('請先建立本輪競賽。');
-      if (competition.version !== current.version && command.type !== 'submit-round') throw new Error('競賽資料已更新，請確認最新內容後再提交。');
-      const candidate = applyCompetitionCommand(current, command, Date.now());
-      // Match Worker idempotency: a retry of an already-applied command does
-      // not create another version, while a stale different command conflicts.
-      if (candidate.version === current.version) return current;
-      if (competition.version !== current.version) throw new Error('競賽資料已更新，請確認最新內容後再提交。');
-      return this.saveCompetition(candidate);
+      this.requireHost(); this.requireBinding(competition);
+      const published = this.readCompetition(competition.drawId);
+      if (!published) throw new Error('請先開始本輪對決。');
+      const current = this.ensureOnline(published);
+      if (competition.version !== current.competition.version) throw new Error('競賽資料已更新，請確認最新內容後再提交。');
+      return this.saveOnline(applyHostCommand(current, command, Date.now()));
+    });
+  }
+
+  async dealRound(competition: Competition, requestId: string): Promise<Competition> {
+    return this.withMutationLock(() => {
+      this.requireHost(); this.requireBinding(competition);
+      const published = this.readCompetition(competition.drawId);
+      if (!published) throw new Error('請先開始本輪對決。');
+      const current = this.ensureOnline(published);
+      const matchId = competition.activeMatchId;
+      const match = matchId ? competition.matches[matchId] : null;
+      if (!matchId || !match) throw new Error('目前沒有可發牌的對決。');
+      const next = dealOnlineRound(current,{matchId,roundNumber:match.nextRound,requestId},Date.now());
+      if (next.competition.version !== current.competition.version && competition.version !== current.competition.version) throw new Error('牌局已更新，請確認最新內容後再發牌。');
+      return this.saveOnline(next);
+    });
+  }
+
+  async getOwnHand(drawId: string): Promise<OwnHand | null> {
+    if (!this.session) throw new Error('請先登入。');
+    if (!isCompetitionDrawId(drawId)) throw new Error('分組識別碼格式不正確。');
+    if (this.read().draw?.id !== drawId) throw new Error('分組輪次已變更，請重新整理。');
+    const state = this.readOnline(drawId);
+    return state ? selectOwnHand(state, this.session) : null;
+  }
+
+  async completeHand(competition: Competition, roundId: string, pointIndex: 0 | 1): Promise<Competition> {
+    return this.withMutationLock(() => {
+      if (this.session?.role !== 'participant' || !this.session.participantId) throw new Error('只有本場參賽者可以完成選牌。');
+      this.requireBinding(competition);
+      const published = this.readCompetition(competition.drawId);
+      if (!published) throw new Error('目前沒有可完成的對決。');
+      const current = this.ensureOnline(published);
+      return this.saveOnline(confirmChoice(current,this.session.participantId,roundId,pointIndex,Date.now()));
+    });
+  }
+
+  async drawHorseCard(competition: Competition, cardIndex: number, requestId: string): Promise<Competition> {
+    return this.withMutationLock(() => {
+      if (this.session?.role !== 'participant' || !this.session.participantId) throw new Error('只有黑馬本人可以抽取挑戰牌。');
+      this.requireBinding(competition);
+      const published = this.readCompetition(competition.drawId);
+      if (!published) throw new Error('目前沒有可抽牌的競賽。');
+      const current = this.ensureOnline(published);
+      return this.saveOnline(drawOnlineHorseCard(current,this.session.participantId,cardIndex,requestId,Date.now()));
     });
   }
 

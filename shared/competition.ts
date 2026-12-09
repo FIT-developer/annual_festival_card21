@@ -114,6 +114,8 @@ export interface HorseChallenge {
   rank: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
   targetId: ParticipantId;
   matchId: string;
+  /** Public index selected from the horse's private 1..8 deck. */
+  cardIndex?: number;
   result: 'success' | 'failure' | null;
   winnerId: ParticipantId | null;
   success: boolean | null;
@@ -160,6 +162,18 @@ export interface RankingEntry {
   requiresTiebreak: boolean;
 }
 
+/** Public, non-secret summary for the current online card round. */
+export interface OnlineRoundSummary {
+  id: string;
+  matchId: string;
+  roundNumber: number;
+  phase: 'SELECTING' | 'REVEALED';
+  dealtAt: number;
+  dealEndsAt: number;
+  ready: Partial<Record<ParticipantId, true>>;
+  deckRemaining: number;
+}
+
 export interface Competition {
   id: string;
   eventId: string;
@@ -179,6 +193,7 @@ export interface Competition {
   finalRanking: ParticipantId[] | null;
   awards?: Award[];
   audit: CompetitionAudit[];
+  onlineRound?: OnlineRoundSummary | null;
 }
 
 export interface StartNextCommand {
@@ -1412,11 +1427,52 @@ function normalizeHorseChallenge(raw: Record<string, unknown>): HorseChallenge |
     rank: rank as HorseChallenge['rank'],
     targetId,
     matchId: raw.matchId,
+    ...(Number.isInteger(raw.cardIndex) && Number(raw.cardIndex) >= 0 && Number(raw.cardIndex) <= 7
+      ? { cardIndex: Number(raw.cardIndex) }
+      : {}),
     result: raw.result === 'success' || raw.result === 'failure' ? raw.result : null,
     winnerId: participant(raw.winnerId) ? raw.winnerId : null,
     success: typeof raw.success === 'boolean' ? raw.success : null,
     drawnAt: Number(raw.drawnAt) || 0,
     ...(Number.isFinite(Number(raw.completedAt)) ? { completedAt: Number(raw.completedAt) } : {}),
+  };
+}
+
+function normalizeOnlineRoundSummary(raw: unknown): OnlineRoundSummary | null {
+  if (!isRecord(raw)) return null;
+  const id = typeof raw.id === 'string' ? raw.id : '';
+  const matchId = typeof raw.matchId === 'string' ? raw.matchId : '';
+  const roundNumber = Number(raw.roundNumber);
+  const dealtAt = Number(raw.dealtAt);
+  const dealEndsAt = Number(raw.dealEndsAt);
+  const deckRemaining = Number(raw.deckRemaining);
+  if (
+    !/^[A-Za-z0-9:_-]{1,200}$/.test(id) ||
+    !/^[A-Za-z0-9:_-]{1,160}$/.test(matchId) ||
+    !Number.isInteger(roundNumber) ||
+    roundNumber < 1 ||
+    !Number.isFinite(dealtAt) ||
+    !Number.isFinite(dealEndsAt) ||
+    dealEndsAt < dealtAt ||
+    !Number.isInteger(deckRemaining) ||
+    deckRemaining < 0 ||
+    deckRemaining > 52 ||
+    (raw.phase !== 'SELECTING' && raw.phase !== 'REVEALED')
+  )
+    return null;
+  const ready: Partial<Record<ParticipantId, true>> = {};
+  if (isRecord(raw.ready))
+    for (const [idValue, readyValue] of Object.entries(raw.ready))
+      if (participant(idValue) && readyValue === true) ready[idValue] = true;
+  return {
+    id,
+    matchId,
+    roundNumber,
+    phase: raw.phase,
+    dealtAt,
+    dealEndsAt,
+    ready,
+    deckRemaining,
   };
 }
 
@@ -1545,6 +1601,7 @@ export function normalizeCompetition(raw: unknown): Competition | null {
           (value): value is CompetitionAudit => isCorrectionAudit(value) || isActionAudit(value),
         )
       : [],
+    onlineRound: normalizeOnlineRoundSummary(raw.onlineRound),
   };
   assertBounds(normalized);
   return normalized;
@@ -1577,6 +1634,7 @@ export function createCompetition(event: EventSnapshot, now = Date.now()): Compe
     horseChallenge: null,
     finalRanking: null,
     audit: [],
+    onlineRound: null,
   };
   assertBounds(competition);
   return competition;

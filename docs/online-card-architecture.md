@@ -1,0 +1,106 @@
+# 線上撲克牌接續規格（2026-12-09）
+
+最新使用者需求取代 v2.2 的「實體牌輸入」：主持人發一副 52 張牌、依 A1→B1→A2→B2 順序各發兩張；玩家在自己裝置看自己的兩張，指定點數牌及花色牌，按完成。雙方完成才公開四張並自動計分。主持人、旁觀者與對手在公開前只能看牌背；牌背使用提供的公司 Logo。維持原計分／21 分門檻、初賽／同分／黑馬／獎項規則及免費架構。
+
+## 所有權與既有資料
+
+保持既有九個 UID、draw.id、分菜 round、assignments、座位及動畫。禁止重抽、重置或修改目前正式活動來做測試。沿用已存在的比賽與公開回合紀錄。
+
+## 共同資料契約
+
+在 shared/competition.ts 定義並安全正規化（只選取列出的欄位）：
+
+```ts
+interface OnlineRoundSummary {
+ id: string; matchId: string; roundNumber: number;
+ phase: 'SELECTING' | 'REVEALED';
+ dealtAt: number; dealEndsAt: number;
+ ready: Partial<Record<ParticipantId, true>>;
+ deckRemaining: number;
+}
+// Competition 增加 onlineRound?: OnlineRoundSummary | null。
+// 線上手牌選擇與未使用牌不得出現在 Competition 中。
+```
+
+shared/online-game.ts 輸出：
+
+```ts
+interface OwnHand {
+ roundId: string; matchId: string; roundNumber: number;
+ cards: [Card,Card]; visibleAt: [number,number];
+ dealEndsAt: number; confirmed: boolean; pointIndex: 0 | 1 | null;
+}
+interface OnlineGame {
+ schemaVersion: 1;
+ competition: Competition;
+ decks: Record<string,{ cards:Card[]; shuffleNumber:number }>;
+ round: null | {
+  id:string; matchId:string; roundNumber:number;
+  dealtAt:number; dealEndsAt:number;
+  hands:Partial<Record<ParticipantId,[Card,Card]>>;
+  choices:Partial<Record<ParticipantId,0|1>>;
+ };
+ // bounded replay ledgers; preserve across rounds
+ dealRequests: Record<string,{matchId:string;roundNumber:number;roundId:string}>;
+ dealtRounds: Record<string,string>;
+}
+createOnlineGame(competition:Competition):OnlineGame;
+normalizeOnlineGame(raw:unknown):OnlineGame|null;
+projectCompetition(state:OnlineGame):Competition;
+dealRound(state:OnlineGame, args:{matchId:string;roundNumber:number;requestId:string}, now:number, randomBytes?:(n:number)=>Uint8Array):OnlineGame;
+confirmChoice(state:OnlineGame, participantId:ParticipantId, roundId:string, pointIndex:0|1, now:number):OnlineGame;
+applyHostCommand(state:OnlineGame, command:CompetitionCommand, now:number, randomBytes?:(n:number)=>Uint8Array):OnlineGame;
+getOwnHand(state:OnlineGame, session:Session):OwnHand|null;
+```
+
+DEAL_LEAD_MS=400，DEAL_CARD_MS=450。dealtAt=now+400ms。第一張 A 於 dealtAt，B 於 +450ms；第二張 A +900ms，B +1350ms；dealEndsAt=dealtAt+1800ms。後端在 dealEndsAt 前拒絕完成。Owner API 可以傳自己的完整兩張及 visibleAt，畫面依共同時鐘依序顯示。所有其他人都收不到這兩張牌。
+
+副牌使用加密亂數 Fisher–Yates 洗牌，不能 Math.random。一場牌堆只初始化一次；每回合移出四張，順序 A1/B1/A2/B2。未滿四張時停止發牌，由主持人明確按「洗牌」，洗回完整牌組並記錄既有 shuffleEvents。洗牌保留雙方積分及回合，延續同一場對決。新場使用新牌堆；重整不重新洗牌。初次接續已有手動回合時排除當副 usedCards。
+
+同一回合不能重發；相同 requestId 重送或不同 requestId 指向同一已發回合都返回現況，不重新抽。既有回合之後的重送也不得重發。完成後選擇鎖定，同一 roundId+pointIndex 重送冪等，不同選擇拒絕；兩位完成同時發生由 CAS 合併。第二位完成時以實際手牌及選擇呼叫既有計分 reducer，僅提交一次。pointIndex=0 是有效選擇，不可用 truthiness 判斷。
+
+公開 Competition.version 在發牌、第一位完成、第二位完成時遞增；updatedAt 同步。ready 不包含選到哪張牌。REVEALED 的牌面才存入 MatchRound 公開歷史。主動 host command 不得直接 submit-round/correct-round 繞過發牌。新場 start-next/create-tiebreak/horse-draw 清除前一場 onlineRound；已有待完成手牌時不得切換／重洗。保留 legacy scoring pure functions 給內部計分與歷史驗證。
+
+## Worker 與投影
+
+正式權威狀態：private/onlineGames/{drawId}，包含比賽、牌堆、手牌、選擇，整份 ETag CAS；前端 Rules 仍禁止讀取 private。公開 competitions/{drawId} 只保存 projectCompetition 的結果。
+
+所有舊 competition host command 也改走同一私人 aggregate CAS，避免兩個權威分叉。初次建立／遷移從既有公開 Competition 讀入，不變動分組或歷史。start API 仍先以原 event CAS 設 competitionId，保護普通 reset。
+
+CAS 成功後以公開節點 ETag CAS 發布投影；僅較高 version 可覆蓋，避免較慢請求把更新倒退。失敗的發布由重試、status 讀取修復。可見前端每十秒補查一次，回到分頁與恢復連線也會補查，避免等待畫面永久停住。公開投影不能含 deck/hands/choices；任何回應都不能回整份 OnlineGame。
+
+新增 API（均需 Firebase Bearer token）：
+
+- POST /api/competition/deal：host only；body drawId、expectedRound、expectedVersion、matchId、roundNumber、requestId。
+- GET /api/competition/hand?drawId=...：只回 token 本人 OwnHand；host／旁觀者 hand=null。
+- POST /api/competition/choose：participant only；body drawId、expectedRound、roundId、pointIndex。participantId 只從 token 取得，不信任 body。獨立的兩人選擇不以全局 expectedVersion 阻擋，只驗證 roundId 和完成鎖定；CAS 競爭重試合併。
+
+回應：deal/choose 為 competition + serverTime；hand 為 hand + serverTime。JSON 請求上限沿用 16KiB、公開 Competition 512KiB，私人 aggregate 上限 1MiB。一般 client 無法直接寫任何節點。
+
+## GameClient
+
+新增必填方法：
+
+```ts
+dealRound(competition:Competition, requestId:string):Promise<Competition>;
+getOwnHand(drawId:string):Promise<OwnHand|null>;
+completeHand(competition:Competition, roundId:string, pointIndex:0|1):Promise<Competition>;
+```
+
+live 使用上述 API 與既有公開 RTDB 監聽，維持 UID/generation 及版本防倒退。demo 使用同一純引擎，私人 aggregate 分開存 festival:demo:online:{drawId}:v1（本機模式可被開發工具檢查，正式模式的保密由 Worker 實現）；只把公開 projection 存到既有 festival:demo:competition:{drawId}:v1，BroadcastChannel 照常同步。demo 讀自己的手牌只使用本分頁 Session，不接受任意身分參數；維持 Web Locks 競爭保護。
+
+## 前端
+
+新增 OnlineMatch.tsx + online-cards.css，props {competition,session,client,onNext,busy?}。保留原比分、進度、回合／勝者、下一組流程，替換手動牌面輸入。主持人牌堆一疊背面牌、Logo、剩餘數與「發牌」；等待雙方完成時停用發牌。玩家只在自己出賽時抓自己的 OwnHand；兩張依 visibleAt 顯示牌面，可選其中一張放點數位，另一張自動進花色位，明確「完成」按鈕。完成後鎖定，顯示對手完成狀態。其他人看牌背；公開後使用 MatchRound 的四張牌、倍率、得分。所有其他人不得靠 DOM、隱藏 CSS 或 public snapshot 取得未公開牌。
+
+公司 Logo 用 public/assets/company-logo.svg（依使用者提供參考製作），卡背以公司青色／灰色圖形放在奶白底；不可另造企業圖樣。原主要入口「決戰 21 點・積分與獎項」改粉綠底、深綠字，對比清楚。
+
+只在發牌動作短暫更新動畫時鐘；空閒不持續更新整個 GameShell，支援重新載入、分頁切回與 reduced motion。手機點按即可完成兩張牌用途分配，不要求拖曳。
+
+## 最新確認：黑馬挑戰名次也線上抽
+
+使用者已確認：不再現場抽 A～8。黑馬本人在八張公司 Logo 牌背中選一張；主持人不能代選、不能填排名。私人 OnlineGame 增加 privateHorseDeck?:number[]（洗勻 1～8）及 horseDraw?:{requestId:string;cardIndex:number}。confirm-ranking 後建立一次；舊資料可於首次抽取時初始化。公開 HorseChallenge 增加 cardIndex?:number（0～7）；既有 rank/drawnAt/targetId 在抽取完成後公開。
+
+新增純函式 drawHorseCard(state,participantId,cardIndex,requestId,now,randomBytes?)，以及 POST /api/competition/horse-card（participant token only、participantId 必須是 horseId；body drawId/expectedRound/cardIndex/requestId）。取固定私有八張牌的指定位置，內部呼叫原 horse-draw reducer。首次之後同一抽牌重試冪等，不允許換位置或重抽，即使後續對決已開始也不能重抽。host competitionCommand 的 horse-draw 改為拒絕。
+
+GameClient 新增 drawHorseCard(competition,cardIndex,requestId):Promise<Competition>。Root 負責 OnlineHorseDraw.tsx；OnlineMatch 提供 CardBack/CardFace 共用 Logo 牌背。黑馬本人八張牌可點選，其他角色只能等待；公布後顯示選到 A～8、指定名次與姓名，接著主持人為黑馬對決發牌。

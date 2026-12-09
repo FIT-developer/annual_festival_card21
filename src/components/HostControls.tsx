@@ -9,11 +9,12 @@ interface HostControlsProps {
   phase: Phase;
   busy?: boolean;
   onDraw: () => void;
+  onStartCompetition: () => void;
   onFillDemoSeats?: () => void;
   onReset: () => void;
 }
 
-export function HostControls({ competitionNavigation, event, phase, busy = false, onDraw, onFillDemoSeats, onReset }: HostControlsProps) {
+export function HostControls({ competitionNavigation, event, phase, busy = false, onDraw, onStartCompetition, onFillDemoSeats, onReset }: HostControlsProps) {
   const count = checkedInCount(event);
   const allReady = count === 9;
   const isDrawing = phase === 'DRAWING';
@@ -29,11 +30,11 @@ export function HostControls({ competitionNavigation, event, phase, busy = false
       <div className="checkin-meter">
         <div className="checkin-meter__copy"><span><UsersRound size={16} /> 報到進度</span><b>{count}<small>/ 9</small></b></div>
         <div className="checkin-meter__track"><span style={{ width: `${(count / 9) * 100}%` }} /></div>
-        <p>{allReady ? '全員到齊，可以開桌！' : `還差 ${9 - count} 位，請提醒大家入席`}</p>
+        <p>{isFinished ? event.competitionId ? '分組已確認，可回到目前的比賽與獎項。' : '分組已揭曉，接著由黑熊組先出賽。' : allReady ? '全員到齊，可以開桌！' : `還差 ${9 - count} 位，請提醒大家入席`}</p>
       </div>
-      <button className="button button--primary button--full host-controls__start" disabled={!allReady || isDrawing || busy || isFinished} onClick={onDraw} type="button">
+      <button className={`button button--primary button--full host-controls__start${isFinished ? ' button--mint' : ''}`} data-start-opening-match={isFinished ? true : undefined} disabled={!allReady || isDrawing || busy} onClick={isFinished ? onStartCompetition : onDraw} type="button">
         <Play size={18} fill="currentColor" />
-        {isDrawing ? '分菜進行中…' : isFinished ? '本輪已完成' : allReady ? '啟動分菜' : '等待全員報到'}
+        {isDrawing ? '分菜進行中…' : isFinished ? busy ? '正在開啟比賽…' : event.competitionId ? '進入比賽與獎項' : '開始黑熊組初賽' : allReady ? '啟動分菜' : '等待全員報到'}
       </button>
       {onFillDemoSeats ? (
         <button className="button button--demo-fill button--full" disabled={busy || isDrawing || isFinished} onClick={onFillDemoSeats} type="button">

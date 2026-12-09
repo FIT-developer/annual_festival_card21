@@ -6,6 +6,7 @@ import { ChevronDown, LogOut, Radio, RefreshCw, WifiOff } from 'lucide-react';
 import type { EventSnapshot, ParticipantId, Phase, Role, Session } from '../shared/domain';
 import { checkedInCount, DRAW_DURATION_MS, visiblePhase } from '../shared/domain';
 import { createGameClient, type GameClient } from './services/game-client';
+import { beginOpeningMatch } from './services/begin-competition';
 import { AuthModal } from './components/AuthModal';
 import { ConfirmDialog } from './components/Modal';
 import { GroupCards } from './components/GroupCards';
@@ -127,6 +128,21 @@ export default function App() {
     }
   }, [client]);
 
+  const handleStartCompetition = useCallback(async () => {
+    if (!event?.draw || session?.role !== 'host') return false;
+    setActionBusy(true);
+    setAppError('');
+    try {
+      await beginOpeningMatch(client, event);
+      return true;
+    } catch (error) {
+      setAppError(friendlyError(error, '暫時無法開始初賽，請再試一次。'));
+      return false;
+    } finally {
+      setActionBusy(false);
+    }
+  }, [client, event, session?.role]);
+
   const handleReset = useCallback(async () => {
     setActionBusy(true);
     setAppError('');
@@ -184,6 +200,7 @@ export default function App() {
           event={event}
           onCheckIn={handleCheckIn}
           onDraw={handleDraw}
+          onStartCompetition={handleStartCompetition}
           onFillDemoSeats={client.mode === 'demo' && session.role === 'host' && client.fillDemoSeats ? handleFillDemoSeats : undefined}
           onLogout={handleLogout}
           onReset={() => setConfirmReset(true)}
@@ -230,16 +247,18 @@ interface GameShellProps {
   actionBusy: boolean;
   appError: string;
   onDraw: () => void;
+  onStartCompetition: () => Promise<boolean>;
   onFillDemoSeats?: () => void;
   onReset: () => void;
   onLogout: () => void;
   onCheckIn: () => void;
 }
 
-function GameShell({ client, event, session, actionBusy, appError, onDraw, onFillDemoSeats, onReset, onLogout, onCheckIn }: GameShellProps) {
+function GameShell({ client, event, session, actionBusy, appError, onDraw, onStartCompetition, onFillDemoSeats, onReset, onLogout, onCheckIn }: GameShellProps) {
   const [now, setNow] = useState(() => client.serverNow());
   const [view, setView] = useState<'table' | 'competition'>('table');
-  useEffect(() => { if (event.competitionId) setView('competition'); }, [event.competitionId]);
+  useEffect(() => { if (event.competitionId && !actionBusy) setView('competition'); }, [event.competitionId, actionBusy]);
+  const enterCompetition = () => { void onStartCompetition().then(started => { if (started) setView('competition'); }); };
   const phase = visiblePhase(event, now);
   const drawing = event.phase === 'DRAWING' && phase === 'DRAWING';
   const progress = getProgress(event, now);
@@ -247,7 +266,7 @@ function GameShell({ client, event, session, actionBusy, appError, onDraw, onFil
   const participantCheckedIn = session.participantId ? Boolean(event.checkedIn?.[session.participantId]) : true;
   const viewNavigation = (<nav className="festival-view-nav" aria-label="活動階段">
           <button type="button" aria-pressed={view === 'table'} onClick={() => setView('table')}>圓桌與分組</button>
-          <button type="button" aria-pressed={view === 'competition'} onClick={() => setView('competition')}>決戰 21 點・積分與獎項</button>
+          <button className="festival-view-nav__competition" type="button" aria-pressed={view === 'competition'} onClick={() => setView('competition')}>決戰 21 點・積分與獎項</button>
         </nav>);
 
   useEffect(() => {
@@ -292,7 +311,7 @@ function GameShell({ client, event, session, actionBusy, appError, onDraw, onFil
 
       <main className="game-main">
         <div className="game-banner">
-          <div><span className="game-banner__kicker">{phaseLabel(phase)}</span><h1>{phase === 'REVEALED' ? '你的隊伍，請上桌！' : '今晚的圓桌，等你來轉動'}</h1></div>
+          <div><span className="game-banner__kicker">{view === 'competition' && phase === 'REVEALED' ? '線上撲克牌對決' : phaseLabel(phase)}</span><h1>{view === 'competition' && phase === 'REVEALED' ? '決戰 21 點，開戰！' : phase === 'REVEALED' ? '你的隊伍，請上桌！' : '今晚的圓桌，等你來轉動'}</h1></div>
           <div className="game-banner__count"><span>已入席</span><b>{count}<small>/9</small></b></div>
         </div>
         {appError ? <div className="toast toast--inline" role="alert"><WifiOff size={16} /> {appError}</div> : null}
@@ -309,11 +328,11 @@ function GameShell({ client, event, session, actionBusy, appError, onDraw, onFil
                 <RefreshCw size={17} aria-hidden="true" /><h2>今晚怎麼玩</h2>
                 <span className="rules-card__toggle" aria-hidden="true"><span className="rules-card__expand-label">展開</span><span className="rules-card__collapse-label">收合</span><ChevronDown size={18} /></span>
               </summary>
-              <ol><li><b>全員入席</b><span>9 位參賽者準備好</span></li><li><b>轉動圓桌</b><span>中央菜色依序出發</span></li><li><b>揭曉隊伍</b><span>跟著自己的菜色走</span></li></ol>
+              <ol><li><b>全員入席</b><span>9 位參賽者準備好</span></li><li><b>轉動圓桌</b><span>中央菜色依序出發</span></li><li><b>揭曉隊伍</b><span>黑熊組先出賽，主持人線上發牌</span></li></ol>
               {drawing ? <p className="rules-card__tip">分菜時間約 {Math.round(DRAW_DURATION_MS / 1000)} 秒，別眨眼！</p> : null}
             </details>
             {session.role === 'host' ? (
-              <HostControls competitionNavigation={view === 'table' && phase === 'REVEALED' ? viewNavigation : undefined} busy={actionBusy} event={event} onDraw={onDraw} onFillDemoSeats={onFillDemoSeats} onReset={onReset} phase={phase} />
+              <HostControls onStartCompetition={enterCompetition} competitionNavigation={view === 'table' && phase === 'REVEALED' ? viewNavigation : undefined} busy={actionBusy} event={event} onDraw={onDraw} onFillDemoSeats={onFillDemoSeats} onReset={onReset} phase={phase} />
             ) : (
               <ParticipantStatus competitionNavigation={view === 'table' && phase === 'REVEALED' ? viewNavigation : undefined} event={event} phase={phase} participantId={session.participantId} checkedIn={participantCheckedIn} busy={actionBusy} onCheckIn={onCheckIn} />
             )}
@@ -375,7 +394,7 @@ function CompetitionWorkspace({client,event,session}: {client:GameClient;event:E
     return () => { active = false; stop(); };
   }, [client,event.draw?.id,event.round,session.role,session.participantId]);
   async function start() {
-    const next = await client.startCompetition(event);
+    const next = await beginOpeningMatch(client, event);
     setCompetition(current => !current || next.version >= current.version ? next : current);
   }
   async function command(value:CompetitionCommand) {
@@ -384,5 +403,5 @@ function CompetitionWorkspace({client,event,session}: {client:GameClient;event:E
     setCompetition(current => !current || next.version >= current.version ? next : current);
   }
   if (loading) return <div className="panel-card competition-loading" role="status">正在同步競賽紀錄…</div>;
-  return <CompetitionPanel competition={competition} event={event} session={session} onStart={start} onCommand={command} error={error} />;
+  return <CompetitionPanel client={client} competition={competition} event={event} session={session} onStart={start} onCommand={command} error={error} />;
 }

@@ -1,0 +1,908 @@
+import {
+  applyCompetitionCommand,
+  normalizeCompetition,
+  type Card,
+  type Competition,
+  type CompetitionCommand,
+  type CardPair,
+} from './competition';
+import { isParticipantId, type ParticipantId, type Session } from './domain';
+
+/**
+ * The deal animation is deliberately described as data.  Clients can render
+ * it against their own clock without the private aggregate having to publish
+ * a stream of animation updates.
+ */
+export const DEAL_LEAD_MS = 400;
+export const DEAL_CARD_MS = 450;
+export const DEAL_DURATION_MS = 1800;
+export const MAX_ONLINE_GAME_BYTES = 1024 * 1024;
+export const MAX_ONLINE_LEDGER_ENTRIES = 4096;
+
+export interface OwnHand {
+  roundId: string;
+  matchId: string;
+  roundNumber: number;
+  cards: [Card, Card];
+  visibleAt: [number, number];
+  dealEndsAt: number;
+  confirmed: boolean;
+  pointIndex: 0 | 1 | null;
+}
+export interface OnlineRound {
+  id: string;
+  matchId: string;
+  roundNumber: number;
+  dealtAt: number;
+  dealEndsAt: number;
+  hands: Partial<Record<ParticipantId, [Card, Card]>>;
+  choices: Partial<Record<ParticipantId, 0 | 1>>;
+}
+
+export interface OnlineDeck {
+  cards: Card[];
+  shuffleNumber: number;
+}
+
+export interface OnlineGame {
+  schemaVersion: 1;
+  competition: Competition;
+  decks: Record<string, OnlineDeck>;
+  round: OnlineRound | null;
+  /** requestId -> the round it dealt; retained for replay idempotency. */
+  dealRequests: Record<string, { matchId: string; roundNumber: number; roundId: string }>;
+  /** roundId -> the requestId that first dealt that round. */
+  dealtRounds: Record<string, string>;
+  /** Private permutation of horse challenge ranks; never included in a projection. */
+  privateHorseDeck?: number[];
+  /** Immutable horse draw replay record. */
+  horseDraw?: { requestId: string; cardIndex: number };
+}
+
+export type OnlineGameErrorCode =
+  | 'INVALID_STATE'
+  | 'INVALID_COMMAND'
+  | 'MATCH_NOT_FOUND'
+  | 'NO_ACTIVE_MATCH'
+  | 'ROUND_NOT_FOUND'
+  | 'INVALID_ROUND'
+  | 'ROUND_CONFLICT'
+  | 'DUPLICATE_REQUEST'
+  | 'DUPLICATE_REQUEST_CONFLICT'
+  | 'ROUND_PENDING'
+  | 'DEAL_IN_PROGRESS'
+  | 'RESHUFFLE_REQUIRED'
+  | 'RESHUFFLE_NOT_ALLOWED'
+  | 'RESHUFFLE_PENDING'
+  | 'CHOICE_LOCKED'
+  | 'INVALID_CHOICE'
+  | 'NOT_PARTICIPANT'
+  | 'MATCH_COMPLETE'
+  | 'MANUAL_ROUND_FORBIDDEN'
+  | 'MANUAL_HORSE_DRAW_FORBIDDEN'
+  | 'INVALID_DECK'
+  | 'RANDOMNESS_UNAVAILABLE'
+  | 'DOCUMENT_TOO_LARGE';
+
+const PUBLIC_MESSAGES: Record<OnlineGameErrorCode, string> = {
+  INVALID_STATE: '線上比賽資料狀態錯誤。',
+  INVALID_COMMAND: '線上比賽指令格式錯誤。',
+  MATCH_NOT_FOUND: '找不到指定比賽。',
+  NO_ACTIVE_MATCH: '目前沒有這場進行中的比賽。',
+  ROUND_NOT_FOUND: '找不到指定線上回合。',
+  INVALID_ROUND: '回合編號不是下一個可發出的回合。',
+  ROUND_CONFLICT: '目前已有另一個線上回合。',
+  DUPLICATE_REQUEST: '這個發牌要求已經處理過。',
+  DUPLICATE_REQUEST_CONFLICT: '發牌要求編號已經用於另一個回合。',
+  ROUND_PENDING: '目前回合尚未完成，不能切換比賽流程。',
+  DEAL_IN_PROGRESS: '發牌動畫尚未完成，請稍候再完成。',
+  RESHUFFLE_REQUIRED: '剩餘牌數不足四張，請先由主持人明確洗牌。',
+  RESHUFFLE_NOT_ALLOWED: '剩餘四張以上牌卡時不能洗牌。',
+  RESHUFFLE_PENDING: '目前回合尚未完成，不能洗牌。',
+  CHOICE_LOCKED: '這一回合的選擇已鎖定。',
+  INVALID_CHOICE: '牌張選擇不是 0 或 1。',
+  NOT_PARTICIPANT: '只有本場參賽者可以完成自己的手牌。',
+  MATCH_COMPLETE: '已完成的比賽不能再發牌。',
+  MANUAL_ROUND_FORBIDDEN: '線上回合必須先發牌，不能直接輸入牌面。',
+  MANUAL_HORSE_DRAW_FORBIDDEN: '黑馬必須從自己的私有牌堆抽牌。',
+  INVALID_DECK: '牌堆資料格式錯誤。',
+  RANDOMNESS_UNAVAILABLE: '目前環境沒有可用的加密亂數來源。',
+  DOCUMENT_TOO_LARGE: '線上比賽資料超過大小限制。',
+};
+
+/** Public, Chinese-safe error returned by pure online aggregate transitions. */
+export class OnlineGameError extends Error {
+  readonly code: OnlineGameErrorCode;
+  readonly publicMessage: string;
+
+  constructor(code: OnlineGameErrorCode, publicMessage = PUBLIC_MESSAGES[code]) {
+    super(publicMessage);
+    this.name = 'OnlineGameError';
+    this.code = code;
+    this.publicMessage = publicMessage;
+  }
+}
+
+function fail(code: OnlineGameErrorCode, message?: string): never {
+  throw new OnlineGameError(code, message ?? PUBLIC_MESSAGES[code]);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+function clone<T>(value: T): T {
+  return structuredClone(value);
+}
+
+function own(value: object, key: PropertyKey): boolean {
+  return Object.prototype.hasOwnProperty.call(value, key);
+}
+
+function safeKey(value: string): boolean {
+  return (
+    value.length > 0 &&
+    value.length <= 200 &&
+    value !== '__proto__' &&
+    value !== 'constructor' &&
+    value !== 'prototype'
+  );
+}
+
+function entriesOf(value: unknown): [string, unknown][] {
+  if (isRecord(value)) return Object.entries(value);
+  if (Array.isArray(value))
+    return value.flatMap((entry, index) =>
+      entry == null ? [] : [[String(index), entry] as [string, unknown]],
+    );
+  return [];
+}
+
+function finiteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function integer(value: unknown, min = 0, max = Number.MAX_SAFE_INTEGER): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max;
+}
+
+function secureRandomBytes(length: number): Uint8Array {
+  const source = globalThis.crypto;
+  if (!source?.getRandomValues) fail('RANDOMNESS_UNAVAILABLE');
+  const result = new Uint8Array(length);
+  source.getRandomValues(result);
+  return result;
+}
+
+export type RandomBytes = (length: number) => Uint8Array;
+
+const RANKS = ['A', '2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K'] as const;
+const SUITS = ['clubs', 'diamonds', 'hearts', 'spades'] as const;
+const SUIT_ALIASES: Record<string, (typeof SUITS)[number]> = {
+  clubs: 'clubs',
+  club: 'clubs',
+  c: 'clubs',
+  '♣': 'clubs',
+  梅花: 'clubs',
+  diamonds: 'diamonds',
+  diamond: 'diamonds',
+  d: 'diamonds',
+  '♦': 'diamonds',
+  方塊: 'diamonds',
+  hearts: 'hearts',
+  heart: 'hearts',
+  h: 'hearts',
+  '♥': 'hearts',
+  紅心: 'hearts',
+  spades: 'spades',
+  spade: 'spades',
+  s: 'spades',
+  '♠': 'spades',
+  黑桃: 'spades',
+};
+
+function normalizeRank(value: unknown): Card['rank'] | null {
+  if (typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 13)
+    return RANKS[value - 1];
+  if (typeof value !== 'string') return null;
+  const rank = value.toUpperCase();
+  return (RANKS as readonly string[]).includes(rank) ? (rank as Card['rank']) : null;
+}
+
+function normalizeSuit(value: unknown): Card['suit'] | null {
+  if (typeof value !== 'string') return null;
+  const lower = value.toLowerCase();
+  if (Object.hasOwn(SUIT_ALIASES, lower)) return SUIT_ALIASES[lower];
+  if (Object.hasOwn(SUIT_ALIASES, value)) return SUIT_ALIASES[value];
+  return null;
+}
+
+function normalizeCard(value: unknown): Card | null {
+  if (!isRecord(value)) return null;
+  const rank = normalizeRank(value.rank);
+  const suit = normalizeSuit(value.suit);
+  if (rank === null || suit === null) return null;
+  if (value.use !== undefined && value.use !== 'point' && value.use !== 'suit') return null;
+  return {
+    rank,
+    suit,
+    ...(value.use === 'point' || value.use === 'suit' ? { use: value.use } : {}),
+  };
+}
+
+function cardKey(card: Card): string {
+  const rank = normalizeRank(card.rank);
+  const suit = normalizeSuit(card.suit);
+  return `${rank ?? ''}:${suit ?? ''}`;
+}
+
+function keyFromStored(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const [rank, suit] = value.split(':');
+  const normalizedRank = normalizeRank(rank);
+  const normalizedSuit = normalizeSuit(suit);
+  return normalizedRank && normalizedSuit ? `${normalizedRank}:${normalizedSuit}` : null;
+}
+
+function standardDeck(): Card[] {
+  const result: Card[] = [];
+  for (const suit of SUITS) for (const rank of RANKS) result.push({ rank, suit });
+  return result;
+}
+
+/** Fisher–Yates using only bytes from the supplied cryptographic source. */
+function shuffleDeck(input: Card[], randomBytes: RandomBytes): Card[] {
+  const cards = input.map((card) => ({ ...card }));
+  for (let index = cards.length - 1; index > 0; index -= 1) {
+    let byte = randomBytes(1);
+    if (!(byte instanceof Uint8Array) || byte.length < 1) fail('INVALID_DECK');
+    // Rejection avoids modulo bias. Fail closed if a broken source never
+    // supplies an acceptable byte, rather than falling back to a biased draw.
+    const bound = Math.floor(256 / (index + 1)) * (index + 1);
+    let attempts = 0;
+    while (byte[0] >= bound && attempts < 128) {
+      byte = randomBytes(1);
+      if (!(byte instanceof Uint8Array) || byte.length < 1) fail('INVALID_DECK');
+      attempts += 1;
+    }
+    if (byte[0] >= bound) fail('RANDOMNESS_UNAVAILABLE');
+    const swap = byte[0] % (index + 1);
+    [cards[index], cards[swap]] = [cards[swap], cards[index]];
+  }
+  return cards;
+}
+
+function shuffleNumbers(input: number[], randomBytes: RandomBytes): number[] {
+  const values = [...input];
+  for (let index = values.length - 1; index > 0; index -= 1) {
+    let byte = randomBytes(1);
+    if (!(byte instanceof Uint8Array) || byte.length < 1) fail('INVALID_DECK');
+    const bound = Math.floor(256 / (index + 1)) * (index + 1);
+    let attempts = 0;
+    while (byte[0] >= bound && attempts < 128) {
+      byte = randomBytes(1);
+      if (!(byte instanceof Uint8Array) || byte.length < 1) fail('INVALID_DECK');
+      attempts += 1;
+    }
+    if (byte[0] >= bound) fail('RANDOMNESS_UNAVAILABLE');
+    const swap = byte[0] % (index + 1);
+    [values[index], values[swap]] = [values[swap], values[index]];
+  }
+  return values;
+}
+
+function isHorseDeck(value: unknown): value is number[] {
+  return (
+    Array.isArray(value) &&
+    value.length === 8 &&
+    value.every((entry) => integer(entry, 1, 8)) &&
+    new Set(value).size === 8
+  );
+}
+
+function ensureHorseDeck(state: OnlineGame, randomBytes: RandomBytes): number[] {
+  if (state.privateHorseDeck) {
+    if (!isHorseDeck(state.privateHorseDeck)) fail('INVALID_DECK');
+    return state.privateHorseDeck;
+  }
+  state.privateHorseDeck = shuffleNumbers([1, 2, 3, 4, 5, 6, 7, 8], randomBytes);
+  return state.privateHorseDeck;
+}
+
+function deckForMatch(match: Competition['matches'][string], randomBytes: RandomBytes): OnlineDeck {
+  const used = new Set<string>();
+  for (const value of match.usedCards ?? []) {
+    const key = keyFromStored(value);
+    if (key) used.add(key);
+  }
+  const cards = standardDeck().filter((card) => !used.has(cardKey(card)));
+  return { cards: shuffleDeck(cards, randomBytes), shuffleNumber: match.shuffleNumber || 0 };
+}
+
+function emptyLedgers(): Pick<OnlineGame, 'dealRequests' | 'dealtRounds'> {
+  return { dealRequests: {}, dealtRounds: {} };
+}
+
+function roundIdFor(matchId: string, roundNumber: number): string {
+  return `${matchId}:${roundNumber}`;
+}
+
+function isRoundRevealed(state: OnlineGame, round = state.round): boolean {
+  if (!round) return false;
+  const match = state.competition.matches[round.matchId];
+  if (!match) return false;
+  return match.players.every((id) => own(round.choices, id));
+}
+
+function ensureDeck(state: OnlineGame, matchId: string, randomBytes: RandomBytes): OnlineDeck {
+  const existing = state.decks[matchId];
+  if (existing && Array.isArray(existing.cards)) return existing;
+  const match = state.competition.matches[matchId];
+  if (!match) fail('MATCH_NOT_FOUND');
+  const deck = deckForMatch(match, randomBytes);
+  state.decks[matchId] = deck;
+  return deck;
+}
+
+function summaryFor(state: OnlineGame, round = state.round): Competition['onlineRound'] {
+  if (!round) return null;
+  const deck = state.decks[round.matchId];
+  const match = state.competition.matches[round.matchId];
+  if (!match) return null;
+  const ready: Partial<Record<ParticipantId, true>> = {};
+  for (const id of match.players) if (own(round.choices, id)) ready[id] = true;
+  return {
+    id: round.id,
+    matchId: round.matchId,
+    roundNumber: round.roundNumber,
+    phase: isRoundRevealed(state, round) ? 'REVEALED' : 'SELECTING',
+    dealtAt: round.dealtAt,
+    dealEndsAt: round.dealEndsAt,
+    ready,
+    deckRemaining: deck?.cards.length ?? 0,
+  };
+}
+
+function setCompetitionSummary(state: OnlineGame): void {
+  state.competition.onlineRound = summaryFor(state);
+}
+
+function bumpOnlineCompetition(state: OnlineGame, at: number): void {
+  state.competition.version += 1;
+  state.competition.updatedAt = at;
+  setCompetitionSummary(state);
+}
+
+function pruneRecord(record: Record<string, unknown>): void {
+  const keys = Object.keys(record);
+  while (keys.length > MAX_ONLINE_LEDGER_ENTRIES) {
+    const key = keys.shift();
+    if (key !== undefined) delete record[key];
+  }
+}
+
+function onlineBytes(value: unknown): number {
+  return new TextEncoder().encode(JSON.stringify(value)).byteLength;
+}
+
+function assertOnlineBounds(state: OnlineGame): void {
+  pruneRecord(state.dealRequests as Record<string, unknown>);
+  pruneRecord(state.dealtRounds as Record<string, unknown>);
+  for (const deck of Object.values(state.decks)) {
+    if (deck.cards.length > 52) fail('INVALID_DECK');
+  }
+  if (state.privateHorseDeck !== undefined && !isHorseDeck(state.privateHorseDeck))
+    fail('INVALID_DECK');
+  if (
+    state.horseDraw !== undefined &&
+    (!validRequestId(state.horseDraw.requestId) || !integer(state.horseDraw.cardIndex, 0, 7))
+  )
+    fail('INVALID_STATE');
+  if (onlineBytes(state) > MAX_ONLINE_GAME_BYTES) fail('DOCUMENT_TOO_LARGE');
+}
+
+function copyForTransition(input: OnlineGame): OnlineGame {
+  if (!input || input.schemaVersion !== 1 || !isRecord(input)) fail('INVALID_STATE');
+  const state = clone(input);
+  let competition: Competition | null;
+  try {
+    competition = normalizeCompetition(state.competition);
+  } catch {
+    fail('INVALID_STATE');
+  }
+  if (!competition) fail('INVALID_STATE');
+  state.schemaVersion = 1;
+  state.competition = competition;
+  state.decks = isRecord(state.decks) ? state.decks : {};
+  state.dealRequests = isRecord(state.dealRequests) ? state.dealRequests : {};
+  state.dealtRounds = isRecord(state.dealtRounds) ? state.dealtRounds : {};
+  assertOnlineBounds(state);
+  return state;
+}
+function findMatch(state: OnlineGame, matchId: string): Competition['matches'][string] {
+  const match =
+    validMatchId(matchId) && own(state.competition.matches, matchId)
+      ? state.competition.matches[matchId]
+      : undefined;
+  if (!match) fail('MATCH_NOT_FOUND');
+  return match;
+}
+
+function activeMatch(state: OnlineGame, matchId: string): Competition['matches'][string] {
+  const match = findMatch(state, matchId);
+  if (state.competition.activeMatchId !== matchId) fail('NO_ACTIVE_MATCH');
+  return match;
+}
+
+function validateNow(now: number): number {
+  if (!finiteNumber(now)) fail('INVALID_STATE');
+  return now;
+}
+
+function validRoundId(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9:_-]{1,200}$/.test(value);
+}
+
+function validMatchId(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9:_-]{1,160}$/.test(value);
+}
+
+function validRequestId(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    /^[A-Za-z0-9_-]{1,100}$/.test(value) &&
+    value !== '__proto__' &&
+    value !== 'constructor' &&
+    value !== 'prototype'
+  );
+}
+
+function selectedPair(pair: [Card, Card], pointIndex: 0 | 1): CardPair {
+  const point = pair[pointIndex];
+  const suit = pair[1 - pointIndex];
+  return [
+    { ...point, use: 'point' },
+    { ...suit, use: 'suit' },
+  ];
+}
+
+function scoringCards(
+  state: OnlineGame,
+  round: OnlineRound,
+  players: [ParticipantId, ParticipantId],
+): [CardPair, CardPair] {
+  const first = round.hands[players[0]];
+  const second = round.hands[players[1]];
+  const firstChoice = round.choices[players[0]];
+  const secondChoice = round.choices[players[1]];
+  if (
+    !first ||
+    !second ||
+    (firstChoice !== 0 && firstChoice !== 1) ||
+    (secondChoice !== 0 && secondChoice !== 1)
+  )
+    fail('INVALID_STATE');
+  return [selectedPair(first, firstChoice), selectedPair(second, secondChoice)];
+}
+
+/** Create a private aggregate and one independently shuffled deck per existing match. */
+export function createOnlineGame(competition: Competition): OnlineGame {
+  const normalized = normalizeCompetition(competition);
+  if (!normalized) fail('INVALID_STATE');
+  const decks: Record<string, OnlineDeck> = {};
+  for (const [matchId, match] of Object.entries(normalized.matches))
+    decks[matchId] = deckForMatch(match, secureRandomBytes);
+  const state: OnlineGame = {
+    schemaVersion: 1,
+    competition: clone(normalized),
+    decks,
+    round: null,
+    ...emptyLedgers(),
+  };
+  state.competition.onlineRound = null;
+  assertOnlineBounds(state);
+  return state;
+}
+
+function normalizeDeck(value: unknown): OnlineDeck | null {
+  if (!isRecord(value)) return null;
+  const cards: Card[] = [];
+  const seen = new Set<string>();
+  if (value.cards !== undefined && value.cards !== null && !Array.isArray(value.cards)) return null;
+  if (Array.isArray(value.cards)) {
+    for (const raw of value.cards) {
+      // Firebase may leave a null hole in a dense array.  It is safe to
+      // ignore that transport artefact, but a populated malformed entry is
+      // a corrupt private deck and must not be silently repaired.
+      if (raw == null) continue;
+      const card = normalizeCard(raw);
+      if (!card) return null;
+      const key = cardKey(card);
+      if (seen.has(key)) return null;
+      seen.add(key);
+      cards.push(card);
+    }
+  }
+  const shuffleNumber = Number(value.shuffleNumber);
+  if (!integer(shuffleNumber, 0)) return null;
+  return { cards, shuffleNumber };
+}
+
+function normalizePair(value: unknown): [Card, Card] | null {
+  if (!Array.isArray(value) || value.length !== 2) return null;
+  const first = normalizeCard(value[0]);
+  const second = normalizeCard(value[1]);
+  return first && second ? [first, second] : null;
+}
+
+function normalizeOnlineRound(raw: unknown, competition: Competition): OnlineRound | null {
+  if (!isRecord(raw)) return null;
+  const id = typeof raw.id === 'string' ? raw.id : '';
+  const matchId = typeof raw.matchId === 'string' ? raw.matchId : '';
+  const roundNumber = Number(raw.roundNumber);
+  const match = competition.matches[matchId];
+  if (!validRoundId(id) || !validMatchId(matchId) || !integer(roundNumber, 1) || !match)
+    return null;
+  const dealtAt = Number(raw.dealtAt);
+  const dealEndsAt = Number(raw.dealEndsAt);
+  if (!finiteNumber(dealtAt) || !finiteNumber(dealEndsAt) || dealEndsAt < dealtAt) return null;
+  const hands: Partial<Record<ParticipantId, [Card, Card]>> = {};
+  if (!isRecord(raw.hands)) return null;
+  for (const player of match.players) {
+    const pair = normalizePair(raw.hands[player]);
+    if (!pair) return null;
+    hands[player] = pair;
+  }
+  const handKeys = Object.values(hands).flatMap((pair) => pair?.map(cardKey) ?? []);
+  if (new Set(handKeys).size !== handKeys.length) return null;
+  const choices: Partial<Record<ParticipantId, 0 | 1>> = {};
+  if (isRecord(raw.choices)) {
+    for (const player of match.players) {
+      const choice = raw.choices[player];
+      if (choice === 0 || choice === 1) choices[player] = choice;
+    }
+  }
+  return { id, matchId, roundNumber, dealtAt, dealEndsAt, hands, choices };
+}
+
+/** Restore a private aggregate after an RTDB JSON round-trip. */
+export function normalizeOnlineGame(raw: unknown): OnlineGame | null {
+  if (!isRecord(raw)) return null;
+  if (raw.schemaVersion !== undefined && Number(raw.schemaVersion) !== 1) return null;
+  let competition: Competition | null;
+  try {
+    competition = normalizeCompetition(raw.competition);
+  } catch {
+    return null;
+  }
+  if (!competition) return null;
+  const decks: Record<string, OnlineDeck> = {};
+  if (isRecord(raw.decks)) {
+    for (const [matchId, value] of Object.entries(raw.decks)) {
+      if (!safeKey(matchId) || !competition.matches[matchId]) continue;
+      const deck = normalizeDeck(value);
+      if (!deck) return null;
+      decks[matchId] = deck;
+    }
+  }
+  // A fresh match may legitimately have no deck after an RTDB empty-map
+  // round-trip.  Leave it absent so ensureDeck performs the one cryptographic
+  // initialization.  Once a match has history, silently rebuilding a deck
+  // could reintroduce dealt cards or change its order, so reject the state.
+  const rawRoundMatchId =
+    isRecord(raw.round) && typeof raw.round.matchId === 'string' ? raw.round.matchId : null;
+  for (const [matchId, match] of Object.entries(competition.matches)) {
+    if (decks[matchId]) continue;
+    const hasHistory =
+      Object.keys(match.rounds ?? {}).length > 0 ||
+      (match.usedCards ?? []).length > 0 ||
+      match.shuffleNumber > 0 ||
+      rawRoundMatchId === matchId ||
+      competition.onlineRound?.matchId === matchId;
+    if (hasHistory) return null;
+  }
+  const dealRequests: OnlineGame['dealRequests'] = {};
+  if (isRecord(raw.dealRequests) || Array.isArray(raw.dealRequests)) {
+    for (const [requestId, value] of entriesOf(raw.dealRequests)) {
+      if (!validRequestId(requestId) || !isRecord(value)) continue;
+      const matchId = typeof value.matchId === 'string' ? value.matchId : '';
+      const roundNumber = Number(value.roundNumber);
+      const roundId = typeof value.roundId === 'string' ? value.roundId : '';
+      if (!validMatchId(matchId) || !validRoundId(roundId) || !integer(roundNumber, 1)) continue;
+      dealRequests[requestId] = { matchId, roundNumber, roundId };
+    }
+  }
+  const dealtRounds: OnlineGame['dealtRounds'] = {};
+  if (isRecord(raw.dealtRounds) || Array.isArray(raw.dealtRounds))
+    for (const [roundId, requestId] of entriesOf(raw.dealtRounds))
+      if (validRoundId(roundId) && validRequestId(requestId)) dealtRounds[roundId] = requestId;
+  const round = raw.round == null ? null : normalizeOnlineRound(raw.round, competition);
+  if (raw.round != null && !round) return null;
+  let privateHorseDeck: number[] | undefined;
+  if (raw.privateHorseDeck !== undefined) {
+    if (!isHorseDeck(raw.privateHorseDeck)) return null;
+    privateHorseDeck = [...raw.privateHorseDeck];
+  }
+  let horseDraw: OnlineGame['horseDraw'];
+  if (raw.horseDraw !== undefined) {
+    if (!isRecord(raw.horseDraw)) return null;
+    const requestId = raw.horseDraw.requestId;
+    const cardIndex = Number(raw.horseDraw.cardIndex);
+    if (!validRequestId(requestId) || !integer(cardIndex, 0, 7)) return null;
+    horseDraw = { requestId, cardIndex };
+  }
+  if (horseDraw && !privateHorseDeck) return null;
+  const state: OnlineGame = {
+    schemaVersion: 1,
+    competition,
+    decks,
+    round,
+    dealRequests,
+    dealtRounds,
+    ...(privateHorseDeck ? { privateHorseDeck } : {}),
+    ...(horseDraw ? { horseDraw } : {}),
+  };
+  try {
+    assertOnlineBounds(state);
+  } catch {
+    return null;
+  }
+  return state;
+}
+
+/** Remove all private online fields from the public competition projection. */
+export function projectCompetition(state: OnlineGame): Competition {
+  const competition = normalizeCompetition(state.competition);
+  if (!competition) fail('INVALID_STATE');
+  const projected = clone(competition);
+  projected.onlineRound = summaryFor(state);
+  return projected;
+}
+
+/** Deal A1/B1/A2/B2 from the current match's private deck. */
+export function dealRound(
+  input: OnlineGame,
+  args: { matchId: string; roundNumber: number; requestId: string },
+  now: number,
+  randomBytes: RandomBytes = secureRandomBytes,
+): OnlineGame {
+  const state = copyForTransition(input);
+  const at = validateNow(now);
+  if (!isRecord(args) || !validMatchId(args.matchId) || !validRequestId(args.requestId))
+    fail('INVALID_COMMAND');
+  if (!integer(args.roundNumber, 1)) fail('INVALID_ROUND');
+  const requestedRoundId = roundIdFor(args.matchId, args.roundNumber);
+  const priorRequest = state.dealRequests[args.requestId];
+  if (priorRequest) {
+    if (
+      priorRequest.matchId === args.matchId &&
+      priorRequest.roundNumber === args.roundNumber &&
+      priorRequest.roundId === requestedRoundId
+    )
+      return clone(state);
+    fail('DUPLICATE_REQUEST_CONFLICT');
+  }
+  // A replay for an old round remains a no-op even after another round or
+  // match has become active.
+  if (own(state.dealtRounds, requestedRoundId)) return clone(state);
+  if (state.round && !isRoundRevealed(state)) {
+    if (state.round.id === requestedRoundId) return clone(state);
+    fail('ROUND_PENDING');
+  }
+  const match = activeMatch(state, args.matchId);
+  if (match.status === 'COMPLETED') fail('MATCH_COMPLETE');
+  if (args.roundNumber !== match.nextRound) fail('INVALID_ROUND');
+  const deck = ensureDeck(state, args.matchId, randomBytes);
+  if (deck.cards.length < 4) fail('RESHUFFLE_REQUIRED');
+  const drawn = deck.cards.slice(0, 4).map((card) => ({ ...card }));
+  deck.cards = deck.cards.slice(4);
+  const dealtAt = at + DEAL_LEAD_MS;
+  const round: OnlineRound = {
+    id: requestedRoundId,
+    matchId: args.matchId,
+    roundNumber: args.roundNumber,
+    dealtAt,
+    dealEndsAt: dealtAt + DEAL_DURATION_MS,
+    hands: {
+      [match.players[0]]: [drawn[0], drawn[2]],
+      [match.players[1]]: [drawn[1], drawn[3]],
+    },
+    choices: {},
+  };
+  state.round = round;
+  state.dealRequests[args.requestId] = {
+    matchId: args.matchId,
+    roundNumber: args.roundNumber,
+    roundId: requestedRoundId,
+  };
+  state.dealtRounds[requestedRoundId] = args.requestId;
+  bumpOnlineCompetition(state, at);
+  assertOnlineBounds(state);
+  return state;
+}
+
+/** Return only the requesting participant's private pair, never a host hand. */
+export function getOwnHand(state: OnlineGame, session: Session): OwnHand | null {
+  if (!state.round || session?.role !== 'participant' || !isParticipantId(session.participantId))
+    return null;
+  const round = state.round;
+  const match = state.competition.matches[round.matchId];
+  if (!match || !match.players.includes(session.participantId)) return null;
+  const cards = round.hands[session.participantId];
+  if (!cards) return null;
+  const playerIndex = match.players[0] === session.participantId ? 0 : 1;
+  const firstVisible = round.dealtAt + playerIndex * DEAL_CARD_MS;
+  const secondVisible = round.dealtAt + 2 * DEAL_CARD_MS + playerIndex * DEAL_CARD_MS;
+  const confirmed = own(round.choices, session.participantId);
+  const pointIndex = confirmed ? round.choices[session.participantId]! : null;
+  return {
+    roundId: round.id,
+    matchId: round.matchId,
+    roundNumber: round.roundNumber,
+    cards: clone(cards),
+    visibleAt: [firstVisible, secondVisible],
+    dealEndsAt: round.dealEndsAt,
+    confirmed,
+    pointIndex,
+  };
+}
+
+/** Record one immutable participant choice and score exactly once on the second choice. */
+export function confirmChoice(
+  input: OnlineGame,
+  participantId: ParticipantId,
+  roundId: string,
+  pointIndex: 0 | 1,
+  now: number,
+): OnlineGame {
+  const state = copyForTransition(input);
+  const at = validateNow(now);
+  if (!isParticipantId(participantId)) fail('NOT_PARTICIPANT');
+  if (pointIndex !== 0 && pointIndex !== 1) fail('INVALID_CHOICE');
+  const round = state.round;
+  if (!round || round.id !== roundId) fail('ROUND_NOT_FOUND');
+  const match = state.competition.matches[round.matchId];
+  if (!match || !match.players.includes(participantId)) fail('NOT_PARTICIPANT');
+  if (at < round.dealEndsAt) fail('DEAL_IN_PROGRESS');
+  const prior = round.choices[participantId];
+  if (prior === 0 || prior === 1) {
+    if (prior === pointIndex) return clone(state);
+    fail('CHOICE_LOCKED');
+  }
+  if (!round.hands[participantId]) fail('INVALID_STATE');
+  round.choices[participantId] = pointIndex;
+  if (!match.players.every((id) => own(round.choices, id))) {
+    bumpOnlineCompetition(state, at);
+    assertOnlineBounds(state);
+    return state;
+  }
+  const cards = scoringCards(state, round, match.players);
+  const requestId = `online-${round.matchId.replace(/[^A-Za-z0-9_-]/g, '_')}-${round.roundNumber}`;
+  // The legacy reducer owns scoring, completion, totals, and the 21-point
+  // threshold.  It runs exactly once here, after both choices are locked.
+  state.competition = applyCompetitionCommand(
+    state.competition,
+    {
+      type: 'submit-round',
+      matchId: round.matchId,
+      roundNumber: round.roundNumber,
+      cards,
+      requestId,
+    },
+    at,
+  );
+  setCompetitionSummary(state);
+  assertOnlineBounds(state);
+  return state;
+}
+
+/**
+ * Let the black-horse owner draw one hidden rank from the private 1..8 deck.
+ * Only the selected index is persisted publicly as part of HorseChallenge;
+ * the permutation itself remains in the private aggregate.
+ */
+export function drawHorseCard(
+  input: OnlineGame,
+  participantId: ParticipantId,
+  cardIndex: number,
+  requestId: string,
+  now: number,
+  randomBytes: RandomBytes = secureRandomBytes,
+): OnlineGame {
+  const state = copyForTransition(input);
+  const at = validateNow(now);
+  if (!isParticipantId(participantId) || participantId !== state.competition.horseId)
+    fail('NOT_PARTICIPANT');
+  if (!integer(cardIndex, 0, 7) || !validRequestId(requestId)) fail('INVALID_COMMAND');
+  if (state.horseDraw) {
+    if (state.horseDraw.requestId === requestId && state.horseDraw.cardIndex === cardIndex)
+      return clone(state);
+    fail('CHOICE_LOCKED');
+  }
+  if (state.competition.status !== 'HORSE_DRAW' || !state.competition.ranking)
+    fail('INVALID_STATE');
+  if (state.competition.horseChallenge) fail('CHOICE_LOCKED');
+  if (state.competition.activeMatchId) fail('INVALID_STATE');
+  const horseDeck = ensureHorseDeck(state, randomBytes);
+  const rank = horseDeck[cardIndex];
+  if (!integer(rank, 1, 8)) fail('INVALID_DECK');
+  state.competition = applyCompetitionCommand(
+    state.competition,
+    { type: 'horse-draw', rank: rank as 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 },
+    at,
+  );
+  state.horseDraw = { requestId, cardIndex };
+  if (state.competition.horseChallenge) state.competition.horseChallenge.cardIndex = cardIndex;
+  state.round = null;
+  state.competition.onlineRound = null;
+  assertOnlineBounds(state);
+  return state;
+}
+
+function resetDeckForReshuffle(state: OnlineGame, matchId: string, randomBytes: RandomBytes): void {
+  const match = findMatch(state, matchId);
+  state.decks[matchId] = {
+    cards: shuffleDeck(standardDeck(), randomBytes),
+    shuffleNumber: match.shuffleNumber,
+  };
+}
+
+/** Apply a host-only legacy command through the same private aggregate. */
+export function applyHostCommand(
+  input: OnlineGame,
+  command: CompetitionCommand,
+  now: number,
+  randomBytes: RandomBytes = secureRandomBytes,
+): OnlineGame {
+  const state = copyForTransition(input);
+  const at = validateNow(now);
+  if (command.type === 'submit-round' || command.type === 'correct-round')
+    fail('MANUAL_ROUND_FORBIDDEN');
+  if (command.type === 'horse-draw') fail('MANUAL_HORSE_DRAW_FORBIDDEN');
+  if (state.round && !isRoundRevealed(state))
+    fail(command.type === 'reshuffle' ? 'RESHUFFLE_PENDING' : 'ROUND_PENDING');
+
+  if (command.type === 'reshuffle') {
+    const match = activeMatch(state, command.matchId);
+    const deck = ensureDeck(state, command.matchId, randomBytes);
+    if (deck.cards.length >= 4) fail('RESHUFFLE_NOT_ALLOWED');
+    if (match.status === 'COMPLETED') fail('MATCH_COMPLETE');
+    // The private deck is authoritative for online rounds.  Updating the
+    // legacy match ledger directly keeps a migrated/partially repaired state
+    // safe even when its old usedCards count lags the private deck.
+    const usedBefore = 52 - deck.cards.length;
+    match.shuffleNumber += 1;
+    match.usedCards = [];
+    match.shuffleEvents.push({
+      type: 'shuffle',
+      at,
+      number: match.shuffleNumber,
+      reason: 'remaining-under-four',
+      usedBefore,
+    });
+    state.competition.version += 1;
+    state.competition.updatedAt = at;
+    resetDeckForReshuffle(state, command.matchId, randomBytes);
+    // A completed/revealed summary is safe to keep.  It now reports the new
+    // full deck while preserving the same match and round history.
+    if (state.round) setCompetitionSummary(state);
+    else state.competition.onlineRound = null;
+    assertOnlineBounds(state);
+    return state;
+  }
+
+  const switching = command.type === 'start-next' || command.type === 'create-tiebreak';
+  state.competition = applyCompetitionCommand(state.competition, command, at);
+  if (switching) {
+    state.round = null;
+    state.competition.onlineRound = null;
+    if (state.competition.activeMatchId)
+      ensureDeck(state, state.competition.activeMatchId, randomBytes);
+  } else {
+    if (command.type === 'confirm-ranking' && state.competition.status === 'HORSE_DRAW')
+      ensureHorseDeck(state, randomBytes);
+    setCompetitionSummary(state);
+  }
+  assertOnlineBounds(state);
+  return state;
+}

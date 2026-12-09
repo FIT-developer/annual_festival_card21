@@ -162,7 +162,7 @@ test('host reveal keeps seats fixed while only the center turns, then reveals al
   await expect(page.locator('.lazy-susan')).toHaveCount(1);
   await expect(page.locator('.lazy-susan__center-label')).toHaveText('');
   await expect(page.locator('.draw-plate.is-arrived')).toHaveCount(8);
-  await expect(page.getByRole('button', { name: '本輪已完成' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: '開始黑熊組初賽' })).toBeEnabled();
   await expect(page.locator('.group-card--dark_horse h3')).toHaveText('黑馬');
 });
 

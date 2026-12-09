@@ -1,0 +1,140 @@
+.oh-draw {
+  --oc-teal: #007282;
+  --oc-teal-deep: #005967;
+  --oc-teal-soft: #e4f2f0;
+  --oc-ink: #173c43;
+  --oc-muted: #5d7478;
+  margin-top: 22px;
+  padding-top: 22px;
+  border-top: 1px solid var(--line);
+}
+.oh-draw h3 {
+  margin: 0;
+  color: var(--ink);
+  font-size: 24px;
+}
+.oh-ranking {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin: 18px 0;
+}
+.oh-ranking > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 10px;
+  align-items: center;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 12px;
+  background: #fffaf3;
+}
+.oh-ranking b {
+  color: var(--muted);
+  font-size: 13px;
+}
+.oh-ranking span {
+  color: var(--ink);
+  font-size: 16px;
+  font-weight: 800;
+  overflow-wrap: anywhere;
+}
+.oh-cards {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 12px;
+  margin: 24px 0 14px;
+}
+.oh-cards > button {
+  min-width: 0;
+  border: 0;
+  border-radius: 14px;
+  padding: 0;
+  background: transparent;
+  color: #174d3b;
+  font: inherit;
+  cursor: pointer;
+}
+.oh-cards > button > .oc-card-back {
+  width: 100%;
+  aspect-ratio: 5/7;
+  border: 2px solid #71aa90;
+  transition:
+    transform 0.18s,
+    box-shadow 0.18s;
+}
+.oh-cards > button > span {
+  display: block;
+  padding: 9px 0;
+  font-size: 13px;
+  font-weight: 800;
+}
+.oh-cards > button:hover:not(:disabled) > .oc-card-back {
+  transform: translateY(-5px);
+  box-shadow: 0 10px 20px #16735026;
+}
+.oh-cards > button.is-selected > .oc-card-back {
+  border-color: #174d3b;
+  box-shadow: 0 0 0 3px #d5f2e2;
+}
+.oh-cards > button:focus-visible {
+  outline: 3px solid #17694d;
+  outline-offset: 5px;
+}
+.oh-cards > button:disabled {
+  cursor: default;
+}
+.oh-cards > button:disabled:not(.is-selected) {
+  opacity: 0.75;
+}
+.oh-note,
+.oh-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--ink-soft);
+}
+.oh-note svg,
+.oh-error svg {
+  flex-shrink: 0;
+  margin-top: 3px;
+}
+.oh-error {
+  padding: 12px;
+  border-radius: 10px;
+  background: #fff0ec;
+  color: #953b2c;
+}
+.oh-result {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 22px;
+  margin: 22px 0;
+}
+.oh-result > .oc-card-face {
+  width: 110px;
+  min-height: 154px;
+}
+.oh-result p {
+  font-size: 19px;
+  color: var(--ink);
+  line-height: 1.6;
+}
+@media (max-width: 820px) {
+  .oh-cards {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .oh-ranking {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .oh-cards > button > .oc-card-back {
+    transition: none;
+  }
+}
