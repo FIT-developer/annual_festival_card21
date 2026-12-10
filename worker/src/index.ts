@@ -812,8 +812,19 @@ class AnnualFestivalService {
     throw new ApiError('CONFLICT', '活動狀態更新衝突，請稍後再試。', 409);
   }
 
-  private async markCheckIn(participantId: ParticipantId): Promise<EventSnapshot> {
+  private assertEventRound(event: EventSnapshot, expectedRound: unknown): void {
+    if (!Number.isInteger(expectedRound) || (expectedRound as number) < 1)
+      throw new ApiError('BAD_REQUEST', '請提供活動場次，重新整理後再試。', 400);
+    if (event.round !== expectedRound)
+      throw new ApiError('ROUND_CONFLICT', '活動場次已變更，請確認目前場次後再操作。', 409);
+  }
+
+  private async markCheckIn(participantId: ParticipantId, expectedRound: number, skipIfChanged = false): Promise<EventSnapshot> {
     return this.eventCas((current) => {
+      // A login already in flight may finish after a host opens a new event.
+      // Keep the identity valid, but let that player explicitly rejoin the new event.
+      if (skipIfChanged && current.round !== expectedRound) return current;
+      this.assertEventRound(current, expectedRound);
       const checkedIn = { ...current.checkedIn };
       if (!checkedIn[participantId]) checkedIn[participantId] = { checkedInAt: this.serverTime() };
       let phase = current.phase;
@@ -839,9 +850,10 @@ class AnnualFestivalService {
     const expected = expectedCredentialUid(role, participantId);
     if (!expected || !validCredential) throw new ApiError('BAD_REQUEST', role === 'participant' ? '請輸入正確的四位數密碼。' : '請輸入正確的主持人密碼。', 400);
     await this.reserveRateLimit(request, role === 'participant' ? `participant:${participantId}` : 'host', role);
+    const loginRound = role === 'participant' ? (await this.eventRead()).value.round : undefined;
     const signIn = await this.auth.signIn(expected.uid, credential as string, this.env.CREDENTIAL_PEPPER!);
     const session = role === 'participant' ? participantSession(expected.participantId!) : hostSession();
-    if (role === 'participant') await this.markCheckIn(expected.participantId!);
+    if (role === 'participant') await this.markCheckIn(expected.participantId!, loginRound!, true);
     const claims: Record<string, unknown> = { role };
     if (session.participantId) claims.participantId = session.participantId;
     const customToken = await this.customToken(signIn.localId, claims);
@@ -854,7 +866,10 @@ class AnnualFestivalService {
     if (authenticated.session.role !== 'participant' || !authenticated.session.participantId) {
       throw new ApiError('FORBIDDEN', '只有參加者可以報到。', 403);
     }
-    const event = await this.markCheckIn(authenticated.session.participantId);
+    const body = await readJsonBody(request);
+    if (!Number.isInteger(body.expectedRound) || (body.expectedRound as number) < 1)
+      throw new ApiError('BAD_REQUEST', '請提供活動場次，重新整理後再試。', 400);
+    const event = await this.markCheckIn(authenticated.session.participantId, body.expectedRound as number);
     return makeResponse({ event, serverTime: this.serverTime() }, 200, request, this.env);
   }
 
@@ -876,7 +891,9 @@ class AnnualFestivalService {
     requireConfigured(this.env);
     const authenticated = await this.authenticate(request);
     if (authenticated.session.role !== 'host') throw new ApiError('FORBIDDEN', '只有主持人可以抽籤。', 403);
+    const body = await readJsonBody(request);
     const event = await this.eventCas((current) => {
+      this.assertEventRound(current, body.expectedRound);
       if (current.draw && (current.phase === 'DRAWING' || current.phase === 'REVEALED')) return current;
       if (checkedInCount(current) !== PARTICIPANTS.length) throw new ApiError('NOT_READY', '所有參加者報到後才能抽籤。', 409);
       const assignments = shuffleAssignments(this.deps, DRAW_SLOTS);
@@ -888,6 +905,21 @@ class AnnualFestivalService {
         revealAt: startedAt + DRAW_DURATION_MS,
       };
       return { ...current, phase: 'DRAWING', draw, updatedAt: this.serverTime() };
+    });
+    return makeResponse({ event, serverTime: this.serverTime() }, 200, request, this.env);
+  }
+
+  private async newEvent(request: Request): Promise<Response> {
+    requireConfigured(this.env);
+    const authenticated = await this.authenticate(request);
+    if (authenticated.session.role !== 'host') throw new ApiError('FORBIDDEN', '只有主持人可以開啟新場。', 403);
+    const body = await readJsonBody(request);
+    if (body.confirm !== 'NEW_EVENT') throw new ApiError('BAD_REQUEST', '請先確認開啟全新一場。', 400);
+    // Only the current event pointer changes. Per-draw public competitions and
+    // private decks remain under their old IDs and cannot bind to the new round.
+    const event = await this.eventCas((current) => {
+      this.assertEventRound(current, body.expectedRound);
+      return { ...initialEvent(this.serverTime()), round: current.round + 1 };
     });
     return makeResponse({ event, serverTime: this.serverTime() }, 200, request, this.env);
   }
@@ -1078,6 +1110,9 @@ class AnnualFestivalService {
     allowVersionMismatchReplay = false,
   ): Promise<{ game: OnlineGame; changed: boolean }> {
     for (let attempt = 0; attempt < ONLINE_GAME_CAS_RETRIES; attempt += 1) {
+      // Revalidate on every CAS retry: a request that was waiting on another
+      // player's write must stop if the host has opened a fresh event.
+      this.assertDrawAndRound((await this.eventRead()).value, drawId, event.round);
       const current = await this.readOnlineGame(drawId);
       if (!current.value) throw new ApiError('NOT_READY', '請先建立本輪競賽。', 409);
       this.validateOnlineGameBinding(current.value, drawId, event);
@@ -1370,6 +1405,7 @@ class AnnualFestivalService {
       if (url.pathname === '/api/event/check-in' && request.method === 'POST') return await this.checkIn(request);
       if (url.pathname === '/api/event/draw' && request.method === 'POST') return await this.draw(request);
       if (url.pathname === '/api/event/reset' && request.method === 'POST') return await this.reset(request);
+      if (url.pathname === '/api/event/new' && request.method === 'POST') return await this.newEvent(request);
       if (url.pathname === '/api/competition/status' && request.method === 'GET') return await this.competition(request, 'status');
       if (url.pathname === '/api/competition/start' && request.method === 'POST') return await this.competition(request, 'start');
       if (url.pathname === '/api/competition/command' && request.method === 'POST') return await this.competitionCommand(request);
@@ -1377,7 +1413,7 @@ class AnnualFestivalService {
       if (url.pathname === '/api/competition/hand' && request.method === 'GET') return await this.competitionHand(request);
       if (url.pathname === '/api/competition/choose' && request.method === 'POST') return await this.competitionChoose(request);
       if (url.pathname === '/api/competition/horse-card' && request.method === 'POST') return await this.competitionHorseCard(request);
-      const knownPath = ['/api/auth/participant', '/api/auth/host', '/api/session', '/api/event/status', '/api/event/check-in', '/api/event/draw', '/api/event/reset', '/api/competition/status', '/api/competition/start', '/api/competition/command', '/api/competition/deal', '/api/competition/hand', '/api/competition/choose', '/api/competition/horse-card'].includes(url.pathname);
+      const knownPath = ['/api/auth/participant', '/api/auth/host', '/api/session', '/api/event/status', '/api/event/check-in', '/api/event/draw', '/api/event/reset', '/api/event/new', '/api/competition/status', '/api/competition/start', '/api/competition/command', '/api/competition/deal', '/api/competition/hand', '/api/competition/choose', '/api/competition/horse-card'].includes(url.pathname);
       if (knownPath) return errorResponse(new ApiError('METHOD_NOT_ALLOWED', '此方法不被支援。', 405), request, this.env);
       return errorResponse(new ApiError('NOT_FOUND', '找不到要求的路徑。', 404), request, this.env);
     } catch (error) {

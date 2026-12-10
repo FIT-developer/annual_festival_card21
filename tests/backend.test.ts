@@ -45,6 +45,7 @@ class FakeFirebase {
   readonly competitions = new Map<string, unknown>();
   readonly onlineGames = new Map<string, unknown>();
   publicWriteFailures = 0;
+  signInHook: (() => Promise<void>) | undefined;
 
   async fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
     const url = String(input);
@@ -57,6 +58,7 @@ class FakeFirebase {
       const uid = email.split('@')[0];
       if (!uid || String(body.password).length < 6)
         return Response.json({ error: { message: 'INVALID_PASSWORD' } }, { status: 400 });
+      await this.signInHook?.();
       const idToken = `id-token:${uid}`;
       this.users.set(idToken, uid);
       return Response.json({ localId: uid, idToken });
@@ -169,14 +171,14 @@ describe('annual festival Worker', () => {
     );
     const token = String((await json(login)).customToken).replace('custom:', 'id-token:');
     const denied = await app.fetch(
-      postJson('/api/event/draw', {}, { authorization: `Bearer ${token}` }),
+      postJson('/api/event/draw', { expectedRound: 1 }, { authorization: `Bearer ${token}` }),
     );
     expect(denied.status).toBe(403);
 
     const hostLogin = await app.fetch(postJson('/api/auth/host', { credential: 'host0123' }));
     const hostToken = String((await json(hostLogin)).customToken).replace('custom:', 'id-token:');
     const notReady = await app.fetch(
-      postJson('/api/event/draw', {}, { authorization: `Bearer ${hostToken}` }),
+      postJson('/api/event/draw', { expectedRound: 1 }, { authorization: `Bearer ${hostToken}` }),
     );
     expect(notReady.status).toBe(409);
   });
@@ -198,10 +200,41 @@ describe('annual festival Worker', () => {
 
     const token = 'id-token:participant-jacky';
     const duplicate = await test.app.fetch(
-      test.postJson('/api/event/check-in', {}, { authorization: `Bearer ${token}` }),
+      test.postJson('/api/event/check-in', { expectedRound: 1 }, { authorization: `Bearer ${token}` }),
     );
     expect(duplicate.status).toBe(200);
     expect(Object.keys((test.firebase.event as EventSnapshot).checkedIn)).toHaveLength(9);
+  });
+
+  it('does not let a participant login that started before a new event check into the new event', async () => {
+    const test = setup();
+    let enteredSignIn!: () => void;
+    const signInEntered = new Promise<void>((resolve) => { enteredSignIn = resolve; });
+    let releaseSignIn!: () => void;
+    const signInRelease = new Promise<void>((resolve) => { releaseSignIn = resolve; });
+    test.firebase.signInHook = async () => {
+      enteredSignIn();
+      await signInRelease;
+    };
+    test.firebase.users.set('id-token:host-main', 'host-main');
+    const staleLogin = test.app.fetch(
+      test.postJson('/api/auth/participant', { participantId: 'jacky', credential: '0123' }),
+    );
+    await signInEntered;
+
+    const opened = await test.app.fetch(
+      test.postJson(
+        '/api/event/new',
+        { confirm: 'NEW_EVENT', expectedRound: 1 },
+        { authorization: 'Bearer id-token:host-main' },
+      ),
+    );
+    expect(opened.status).toBe(200);
+    expect((test.firebase.event as EventSnapshot).round).toBe(2);
+
+    releaseSignIn();
+    expect((await staleLogin).status).toBe(200);
+    expect((test.firebase.event as EventSnapshot).checkedIn).toEqual({});
   });
 
   it('keeps shared-IP headroom for all participants, host, and a retry', async () => {
@@ -267,8 +300,8 @@ describe('annual festival Worker', () => {
     // The fake identity lookup accepts the deterministic token after a host login.
     await test.app.fetch(test.postJson('/api/auth/host', { credential: 'host0123' }));
     const [first, second] = await Promise.all([
-      test.app.fetch(test.postJson('/api/event/draw', {}, { authorization: host })),
-      test.app.fetch(test.postJson('/api/event/draw', {}, { authorization: host })),
+      test.app.fetch(test.postJson('/api/event/draw', { expectedRound: 1 }, { authorization: host })),
+      test.app.fetch(test.postJson('/api/event/draw', { expectedRound: 1 }, { authorization: host })),
     ]);
     expect(first.status).toBe(200);
     expect(second.status).toBe(200);
@@ -426,6 +459,137 @@ describe('competition Worker integration', () => {
       }),
     );
     expect(read.status).toBe(200);
+  });
+
+  it('opens a new event for the host while preserving active and finalized per-draw histories', async () => {
+    const t = await ready();
+    const initial = (await (await t.start()).json()) as { competition: Competition };
+    const activeResponse = await t.command(initial.competition, { type: 'start-next' });
+    expect(activeResponse.status).toBe(200);
+    const activePublic = structuredClone(
+      t.firebase.competitions.get('competitions/draw-test') as Competition,
+    );
+    const activePrivate = structuredClone(t.firebase.onlineGames.get('private/onlineGames/draw-test'));
+
+    // A previous event may have already reached awards; it is still an
+    // independent draw-keyed archive and must be left untouched as well.
+    const awardsPublic = structuredClone(activePublic);
+    awardsPublic.id = 'draw-awards';
+    awardsPublic.drawId = 'draw-awards';
+    awardsPublic.status = 'AWARDS';
+    const awardsPrivate = structuredClone(activePrivate) as { competition: Competition };
+    awardsPrivate.competition.id = 'draw-awards';
+    awardsPrivate.competition.drawId = 'draw-awards';
+    awardsPrivate.competition.status = 'AWARDS';
+    t.firebase.competitions.set('competitions/draw-awards', awardsPublic);
+    t.firebase.onlineGames.set('private/onlineGames/draw-awards', awardsPrivate);
+
+    const denied = await t.post(
+      '/api/event/new',
+      { confirm: 'NEW_EVENT', expectedRound: 1 },
+      true,
+    );
+    expect(denied.status).toBe(403);
+    const unconfirmed = await t.post('/api/event/new', { confirm: 'NO', expectedRound: 1 });
+    expect(unconfirmed.status).toBe(400);
+
+    const opened = await t.post('/api/event/new', { confirm: 'NEW_EVENT', expectedRound: 1 });
+    expect(opened.status).toBe(200);
+    const event = t.firebase.event as EventSnapshot;
+    expect(event).toMatchObject({
+      id: 'annual-festival',
+      phase: 'WAITING',
+      round: 2,
+      checkedIn: {},
+      draw: null,
+    });
+    expect(event.competitionId).toBeUndefined();
+    expect(t.firebase.competitions.get('competitions/draw-test')).toEqual(activePublic);
+    expect(t.firebase.onlineGames.get('private/onlineGames/draw-test')).toEqual(activePrivate);
+    expect(t.firebase.competitions.get('competitions/draw-awards')).toEqual(awardsPublic);
+    expect(t.firebase.onlineGames.get('private/onlineGames/draw-awards')).toEqual(awardsPrivate);
+  });
+
+  it('serializes duplicate new-event requests and rejects the losing stale round', async () => {
+    const t = await ready();
+    const [first, second] = await Promise.all([
+      t.post('/api/event/new', { confirm: 'NEW_EVENT', expectedRound: 1 }),
+      t.post('/api/event/new', { confirm: 'NEW_EVENT', expectedRound: 1 }),
+    ]);
+    expect([first.status, second.status].sort()).toEqual([200, 409]);
+    expect((t.firebase.event as EventSnapshot)).toMatchObject({
+      phase: 'WAITING',
+      round: 2,
+      checkedIn: {},
+      draw: null,
+    });
+    expect((t.firebase.event as EventSnapshot).competitionId).toBeUndefined();
+  });
+
+  it('rejects stale draw, check-in, competition reads, and competition writes after a new event', async () => {
+    const t = await ready();
+    const initial = (await (await t.start()).json()) as { competition: Competition };
+    const active = (await (
+      await t.command(initial.competition, { type: 'start-next' })
+    ).json()) as { competition: Competition };
+    const matchId = active.competition.activeMatchId!;
+    const dealt = await t.post('/api/competition/deal', {
+      drawId: 'draw-test',
+      expectedRound: 1,
+      expectedVersion: active.competition.version,
+      matchId,
+      roundNumber: 1,
+      requestId: 'stale-event-deal',
+    });
+    expect(dealt.status).toBe(200);
+    const dealtCompetition = ((await dealt.json()) as { competition: Competition }).competition;
+    const roundId = dealtCompetition.onlineRound!.id;
+    const oldPublic = structuredClone(
+      t.firebase.competitions.get('competitions/draw-test') as Competition,
+    );
+    const oldPrivate = structuredClone(t.firebase.onlineGames.get('private/onlineGames/draw-test'));
+
+    expect((await t.post('/api/event/new', { confirm: 'NEW_EVENT', expectedRound: 1 })).status).toBe(200);
+
+    const staleStatus = t.app.fetch(
+      t.request('/api/competition/status?drawId=draw-test', {
+        headers: { authorization: 'Bearer id-token:participant-jacky' },
+      }),
+    );
+    const staleHand = t.app.fetch(
+      t.request('/api/competition/hand?drawId=draw-test', {
+        headers: { authorization: 'Bearer id-token:participant-jacky' },
+      }),
+    );
+    const responses = await Promise.all([
+      t.post('/api/event/draw', { expectedRound: 1 }),
+      t.post('/api/event/check-in', { expectedRound: 1 }, true),
+      t.post('/api/competition/start', { drawId: 'draw-test', expectedRound: 1 }),
+      t.post('/api/competition/command', {
+        drawId: 'draw-test',
+        expectedRound: 1,
+        expectedVersion: dealtCompetition.version,
+        command: { type: 'start-next' },
+      }),
+      t.post('/api/competition/deal', {
+        drawId: 'draw-test',
+        expectedRound: 1,
+        expectedVersion: dealtCompetition.version,
+        matchId,
+        roundNumber: 1,
+        requestId: 'stale-event-deal-replay',
+      }),
+      t.postAs(
+        '/api/competition/choose',
+        { drawId: 'draw-test', expectedRound: 1, roundId, pointIndex: 0 },
+        'jacky',
+      ),
+      staleStatus,
+      staleHand,
+    ]);
+    expect(responses.map((response) => response.status)).toEqual(Array(8).fill(409));
+    expect(t.firebase.competitions.get('competitions/draw-test')).toEqual(oldPublic);
+    expect(t.firebase.onlineGames.get('private/onlineGames/draw-test')).toEqual(oldPrivate);
   });
 
   it('serializes competing writes, rejects stale versions and repairs a missing creation after claim', async () => {

@@ -22,7 +22,7 @@ A=1、J=11、Q=12、K=13；黑桃 > 紅心 > 方塊 > 梅花。只有點數較�
 
 ## 保存、同步與私有手牌
 
-- `events/annual-festival` 保留分菜狀態，`competitionId` 綁定本輪競賽並阻止普通重置清除戰績。
+- `events/annual-festival` 保存目前場次的報到與分菜狀態，`competitionId` 綁定目前競賽。主持人確認「開啟全新一場」後，以 CAS 增加 round 並清空目前場次；舊 drawId 的戰績與牌局獨立保留。
 - `private/onlineGames/{drawId}` 是正式牌局權威資料，包含牌堆、當輪手牌、選擇及重送紀錄；由 Worker 以整份 ETag CAS 更新。Firebase 用戶端禁止直接讀寫此路徑。
 - `competitions/{drawId}` 是公開投影，保留原 assignments、初賽、排名、已公開回合及完成狀態。未公開牌堆、手牌與選到哪張都不在其中。
 - 私有手牌 API 只依 Firebase token 身分回傳本人的兩張，主持人與旁觀者取得 `null`。前端不以 CSS 隱藏資料來實施保密。
@@ -39,6 +39,9 @@ A=1、J=11、Q=12、K=13；黑桃 > 紅心 > 方塊 > 梅花。只有點數較�
 
 | 路由 | 權限與用途 |
 | --- | --- |
+| `POST /api/event/new` | 主持人確認開新場，附 `confirm: "NEW_EVENT"` 與確認時的 `expectedRound`；保留舊場紀錄 |
+| `POST /api/event/check-in` | 參賽者報到，附目前場次 `expectedRound` |
+| `POST /api/event/draw` | 主持人分組，附目前場次 `expectedRound` |
 | `GET /api/competition/status?drawId=...` | 成員讀取公開狀態，並修復落後的公開投影 |
 | `POST /api/competition/start` | 主持人綁定目前分組並建立／恢復競賽 |
 | `POST /api/competition/command` | 主持人切換場次、洗牌、安排同分加賽、確認排名及獎項 |

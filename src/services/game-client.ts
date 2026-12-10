@@ -15,7 +15,8 @@ export interface GameClient {
   ): () => void;
   draw(): Promise<EventSnapshot>;
   checkIn(): Promise<EventSnapshot>;
-  reset(): Promise<EventSnapshot>;
+  /** Start a fresh event only for the round the host explicitly confirmed. */
+  reset(expectedRound: number): Promise<EventSnapshot>;
   startCompetition(event: EventSnapshot): Promise<Competition>;
   competitionCommand(competition: Competition, command: CompetitionCommand): Promise<Competition>;
   /** Only provided by the explicit local demo client. */

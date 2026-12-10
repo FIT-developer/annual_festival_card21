@@ -189,8 +189,8 @@ test('host and participant tabs stay synchronized through seating and the draw',
     const hostCardWithJacky = host.locator('.group-card').filter({ hasText: 'Jacky' });
     await expect(hostCardWithJacky).toHaveCount(1);
     await expect(hostCardWithJacky.locator('h3')).toHaveText(participantGroup);
-    await expect(participant.locator('.round-pill')).toHaveText('第 1 輪');
-    await expect(host.locator('.round-pill')).toHaveText('第 1 輪');
+    await expect(participant.locator('.round-pill')).toHaveText('第 1 場');
+    await expect(host.locator('.round-pill')).toHaveText('第 1 場');
   } finally {
     await context.close();
   }

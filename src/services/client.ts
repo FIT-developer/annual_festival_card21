@@ -230,21 +230,21 @@ class FirebaseGameClient implements GameClient {
   }
 
   async draw() {
-    const data = await this.request<{ event: EventSnapshot }>('/api/event/draw', {});
+    const data = await this.request<{ event: EventSnapshot }>('/api/event/draw', { expectedRound: this.currentEvent.round });
     const event = normalizeEvent(data.event);
     if (acceptsSnapshot(this.currentEvent, event)) this.currentEvent = event;
     return this.currentEvent;
   }
 
   async checkIn() {
-    const data = await this.request<{ event: EventSnapshot }>('/api/event/check-in', {});
+    const data = await this.request<{ event: EventSnapshot }>('/api/event/check-in', { expectedRound: this.currentEvent.round });
     const event = normalizeEvent(data.event);
     if (acceptsSnapshot(this.currentEvent, event)) this.currentEvent = event;
     return this.currentEvent;
   }
 
-  async reset() {
-    const data = await this.request<{ event: EventSnapshot }>('/api/event/reset', { confirm: 'RESET', expectedRound: this.currentEvent.round });
+  async reset(expectedRound: number) {
+    const data = await this.request<{ event: EventSnapshot }>('/api/event/new', { confirm: 'NEW_EVENT', expectedRound });
     const event = normalizeEvent(data.event);
     if (acceptsSnapshot(this.currentEvent, event)) this.currentEvent = event;
     return this.currentEvent;

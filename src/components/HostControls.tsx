@@ -19,6 +19,11 @@ export function HostControls({ competitionNavigation, event, phase, busy = false
   const allReady = count === 9;
   const isDrawing = phase === 'DRAWING';
   const isFinished = phase === 'REVEALED';
+  const newEventHint = event.competitionId
+    ? '目前比賽會結束並建立空白新活動；舊結果會保存，所有人需要重新報到。'
+    : event.draw
+      ? '目前分組不會帶入新場；已保存的戰績保留，所有人需要重新報到。'
+      : '會建立空白新活動；已保存的戰績保留，所有人需要重新報到。';
 
   return (
     <aside className="host-controls panel-card" aria-label="主持人控制台">
@@ -42,10 +47,10 @@ export function HostControls({ competitionNavigation, event, phase, busy = false
         </button>
       ) : null}
       <div className="host-controls__divider" />
-      <button className="button button--ghost button--full host-controls__reset" disabled={busy || isDrawing || Boolean(event.competitionId)} onClick={onReset} type="button">
-        <RotateCcw size={16} /> 重置本輪
+      <button className="button button--ghost button--full host-controls__reset" disabled={busy} onClick={onReset} type="button">
+        <RotateCcw size={16} /> 開啟全新一場
       </button>
-      <p className="host-controls__hint">{event.competitionId ? '競賽已建立，分組與戰績已鎖定，不能重置分菜。' : '重置會清除本輪分組，需再次確認才會執行。'}</p>
+      <p className="host-controls__hint">{newEventHint}</p>
     </aside>
   );
 }

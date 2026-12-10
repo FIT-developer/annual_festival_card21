@@ -132,18 +132,69 @@ describe('DemoGameClient competition integration', () => {
     expect(observed.at(-1)).toEqual(next);
   });
 
-  it('keeps participant clients read-only and refuses reset after the competition claim', async () => {
+  it('allows only hosts to start a fresh event and preserves the previous competition', async () => {
     const event = seedEvent();
     const participant = new DemoGameClient();
     setPrivateSession(participant, { role: 'participant', participantId: 'jacky', displayName: 'Jacky' });
     await expect(participant.startCompetition(event)).rejects.toThrow('主持人身份');
-    await expect(participant.reset()).rejects.toThrow('主持人身份');
+    await expect(participant.reset(event.round)).rejects.toThrow('主持人身份');
 
     const host = new DemoGameClient();
     setPrivateSession(host, { role: 'host', displayName: '主持人' });
-    await host.startCompetition(event);
-    await expect(host.reset()).rejects.toThrow('競賽已建立');
-    expect((JSON.parse(local.getItem(EVENT_KEY)!) as EventSnapshot).competitionId).toBe('draw-test');
+    const created = await host.startCompetition(event);
+    const active = await host.competitionCommand(created, { type: 'start-next' });
+    const dealt = await host.dealRound(active, 'old-event-deal');
+    const oldPublic = local.getItem(COMPETITION_KEY);
+    const oldPrivate = local.getItem('festival:demo:online:draw-test:v1');
+    const hostSession = await host.getSession();
+    const participantSession = await participant.getSession();
+    const next = await host.reset(event.round);
+    expect(next).toMatchObject({ phase: 'WAITING', round: 2, checkedIn: {}, draw: null });
+    expect(next.competitionId).toBeUndefined();
+    expect(local.getItem(COMPETITION_KEY)).toBe(oldPublic);
+    expect(local.getItem('festival:demo:online:draw-test:v1')).toBe(oldPrivate);
+    expect(await host.getSession()).toEqual(hostSession);
+    expect(await participant.getSession()).toEqual(participantSession);
+
+    await expect(host.reset(event.round)).rejects.toThrow('場次已變更');
+    await expect(host.startCompetition(event)).rejects.toThrow('輪次已變更');
+    await expect(host.dealRound(dealt, 'stale-deal')).rejects.toThrow('輪次已變更');
+    await expect(host.competitionCommand(dealt, { type: 'start-next' })).rejects.toThrow('輪次已變更');
+    await expect(participant.completeHand(dealt, dealt.onlineRound!.id, 0)).rejects.toThrow('輪次已變更');
+    await expect(participant.drawHorseCard(dealt, 0, 'stale-horse')).rejects.toThrow('輪次已變更');
+    await expect(participant.getOwnHand('draw-test')).rejects.toThrow('輪次已變更');
+    expect(local.getItem(COMPETITION_KEY)).toBe(oldPublic);
+    expect(local.getItem('festival:demo:online:draw-test:v1')).toBe(oldPrivate);
+
+    const joined = await participant.checkIn();
+    expect(Object.keys(joined.checkedIn)).toEqual(['jacky']);
+    await host.fillDemoSeats();
+    const newDraw = await host.draw();
+    expect(newDraw.round).toBe(2);
+    expect(newDraw.draw!.id).not.toBe(event.draw!.id);
+    expect(newDraw.competitionId).toBeUndefined();
+  });
+
+  it('rejects queued check-in and draw from an older event after a new event wins the lock', async () => {
+    const event = seedEvent();
+    const host = new DemoGameClient();
+    const participant = new DemoGameClient();
+    setPrivateSession(host, { role: 'host', displayName: '主持人' });
+    setPrivateSession(participant, { role: 'participant', participantId: 'jacky', displayName: 'Jacky' });
+    const pending: Array<() => Promise<void>> = [];
+    vi.stubGlobal('navigator', { locks: { request: (_key: string, task: () => unknown) => new Promise((resolve, reject) => {
+      pending.push(async () => { try { resolve(await task()); } catch (error) { reject(error); } });
+    }) } });
+
+    const newEvent = host.reset(event.round);
+    const staleJoin = participant.checkIn();
+    const staleDraw = host.draw();
+    const staleFill = host.fillDemoSeats();
+    const staleResults = Promise.allSettled([staleJoin, staleDraw, staleFill]);
+    for (const run of pending) await run();
+    await expect(newEvent).resolves.toMatchObject({ round: 2, checkedIn: {}, draw: null });
+    expect((await staleResults).every(result => result.status === 'rejected')).toBe(true);
+    expect(JSON.parse(local.getItem(EVENT_KEY)!)).toMatchObject({ round: 2, checkedIn: {}, draw: null });
   });
 
   it('returns an idempotent start and rejects a stale command version', async () => {

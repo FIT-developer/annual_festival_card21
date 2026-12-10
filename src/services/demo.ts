@@ -179,9 +179,11 @@ export class DemoGameClient implements GameClient {
   }
 
   async checkIn() {
+    const expectedRound = this.read().round;
     return this.withMutationLock(() => {
       if (this.session?.role !== 'participant' || !this.session.participantId) throw new Error('請先以參賽者身份登入。');
       const event = this.read();
+      this.assertRound(event, expectedRound);
       if (!event.draw && !event.checkedIn[this.session.participantId]) {
         event.checkedIn[this.session.participantId] = { checkedInAt: Date.now() };
         event.updatedAt = Date.now();
@@ -193,9 +195,11 @@ export class DemoGameClient implements GameClient {
   }
 
   async fillDemoSeats() {
+    const expectedRound = this.read().round;
     await this.withMutationLock(() => {
       this.requireHost();
       const event = this.read();
+      this.assertRound(event, expectedRound);
       if (event.draw) throw new Error('請先重設這次示範。');
       for (const p of PARTICIPANTS) event.checkedIn[p.id] = { checkedInAt: Date.now() };
       event.phase = 'READY'; event.updatedAt = Date.now(); this.save(event);
@@ -203,9 +207,11 @@ export class DemoGameClient implements GameClient {
   }
 
   async draw() {
+    const expectedRound = this.read().round;
     return this.withMutationLock(() => {
       this.requireHost();
       const event = this.read();
+      this.assertRound(event, expectedRound);
       if (event.draw) return event;
       if (checkedInCount(event) !== 9) throw new Error('等九位夥伴全部入座，就可以開始分菜。');
       const slots = [...DRAW_SLOTS];
@@ -223,14 +229,19 @@ export class DemoGameClient implements GameClient {
     });
   }
 
-  async reset() {
+  async reset(expectedRound: number) {
     return this.withMutationLock(() => {
       this.requireHost();
       const old = this.read();
-      if (old.competitionId) throw new Error('競賽已建立，不能使用分菜重置清除分組。戰績與分組已鎖定。');
+      this.assertRound(old, expectedRound);
       const event = initialEvent(); event.round = old.round + 1;
       return this.save(event);
     });
+  }
+
+  private assertRound(event: EventSnapshot, expectedRound: number) {
+    if (!Number.isInteger(expectedRound) || expectedRound < 1 || event.round !== expectedRound)
+      throw new Error('活動場次已變更，請確認目前場次後再操作。');
   }
 
   async startCompetition(event: EventSnapshot): Promise<Competition> {

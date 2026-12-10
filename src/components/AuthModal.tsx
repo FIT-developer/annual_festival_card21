@@ -25,7 +25,7 @@ const roleCopy: Record<Role, { title: string; eyebrow: string; note: string }> =
   host: {
     title: '主持人登入',
     eyebrow: '主持台專用',
-    note: '主持人可確認全員報到、啟動分菜，或在需要時重置本輪。',
+    note: '主持人可確認全員報到、啟動分菜，或在需要時開啟全新一場。',
   },
 };
 

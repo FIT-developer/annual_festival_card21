@@ -2,7 +2,7 @@ import type { Competition, CompetitionCommand } from '../shared/competition';
 import { CompetitionPanel } from './components/CompetitionPanel';
 import './competition.css';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
-import { ChevronDown, LogOut, Radio, RefreshCw, WifiOff } from 'lucide-react';
+import { ChevronDown, LogOut, Radio, RefreshCw, RotateCcw, WifiOff } from 'lucide-react';
 import type { EventSnapshot, ParticipantId, Phase, Role, Session } from '../shared/domain';
 import { checkedInCount, DRAW_DURATION_MS, visiblePhase } from '../shared/domain';
 import { createGameClient, type GameClient } from './services/game-client';
@@ -34,6 +34,16 @@ function phaseLabel(phase: Phase) {
   return '等待入席';
 }
 
+function newEventResetDescription(event: EventSnapshot | null) {
+  if (event?.competitionId) {
+    return `將結束第 ${event.round} 場並開啟第 ${event.round + 1} 場。新場從 0 人報到開始，分組、手牌、積分與獎項全部重新開始；舊戰績會保留，登入身分不變。`;
+  }
+  if (event?.draw) {
+    return `將結束第 ${event.round} 場並開啟第 ${event.round + 1} 場。目前報到與分組不會帶入新場，所有參賽者需要重新報到；已保存的戰績與登入身分會保留。`;
+  }
+  return '目前這輪的入席狀態會清除，並建立一場空白新活動；先前已保存的結果不會刪除，所有參賽者都需要重新報到。';
+}
+
 export default function App() {
   const [client] = useState<GameClient>(() => createGameClient());
   const [session, setSession] = useState<Session | null>(null);
@@ -44,7 +54,7 @@ export default function App() {
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState('');
   const [actionBusy, setActionBusy] = useState(false);
-  const [confirmReset, setConfirmReset] = useState(false);
+  const [confirmResetRound, setConfirmResetRound] = useState<number | null>(null);
   const [appError, setAppError] = useState('');
 
   useEffect(() => {
@@ -78,6 +88,12 @@ export default function App() {
     }
     return () => unsubscribe();
   }, [client, session?.participantId, session?.role]);
+
+  useEffect(() => {
+    if (confirmResetRound !== null && event && event.round !== confirmResetRound) {
+      setConfirmResetRound(null);
+    }
+  }, [confirmResetRound, event?.round]);
 
   const openAuth = useCallback((role: Role) => {
     setAuthRole(role);
@@ -144,18 +160,24 @@ export default function App() {
   }, [client, event, session?.role]);
 
   const handleReset = useCallback(async () => {
+    if (confirmResetRound === null) return;
+    if (!event || event.round !== confirmResetRound) {
+      setConfirmResetRound(null);
+      setAppError('活動已更新，請重新確認是否要開啟全新一場。');
+      return;
+    }
     setActionBusy(true);
     setAppError('');
     try {
-      const nextEvent = await client.reset();
+      const nextEvent = await client.reset(confirmResetRound);
       setEvent(nextEvent);
-      setConfirmReset(false);
+      setConfirmResetRound(null);
     } catch (error) {
-      setAppError(friendlyError(error, '重置沒有完成，請稍後再試。'));
+      setAppError(friendlyError(error, '開啟全新一場沒有完成，請稍後再試。'));
     } finally {
       setActionBusy(false);
     }
-  }, [client]);
+  }, [client, confirmResetRound, event]);
 
   const handleCheckIn = useCallback(async () => {
     const checkInClient = client as GameClient & { checkIn?: () => Promise<EventSnapshot> };
@@ -194,6 +216,7 @@ export default function App() {
     <div className={`app-root${session ? ' app-root--game' : ' app-root--landing'}`}>
       {session && event ? (
         <GameShell
+          key={event.round}
           actionBusy={actionBusy}
           appError={appError}
           client={client}
@@ -203,7 +226,7 @@ export default function App() {
           onStartCompetition={handleStartCompetition}
           onFillDemoSeats={client.mode === 'demo' && session.role === 'host' && client.fillDemoSeats ? handleFillDemoSeats : undefined}
           onLogout={handleLogout}
-          onReset={() => setConfirmReset(true)}
+          onReset={() => setConfirmResetRound(event.round)}
           session={session}
         />
       ) : (
@@ -226,12 +249,12 @@ export default function App() {
       />
       <ConfirmDialog
         busy={actionBusy}
-        confirmLabel="確認重置"
-        description="本輪的入席狀態與分組結果會清除，所有人都需要重新入座。確定要重置嗎？"
-        onCancel={() => !actionBusy && setConfirmReset(false)}
+        confirmLabel="開啟全新一場"
+        description={newEventResetDescription(event)}
+        onCancel={() => !actionBusy && setConfirmResetRound(null)}
         onConfirm={handleReset}
-        open={confirmReset}
-        title="要重置這一輪嗎？"
+        open={confirmResetRound !== null && event?.round === confirmResetRound}
+        title="要開啟全新一場嗎？"
       />
       {appError && !session ? (
         <div className="toast toast--error" role="alert"><WifiOff size={17} /> {appError}</div>
@@ -300,7 +323,7 @@ function GameShell({ client, event, session, actionBusy, appError, onDraw, onSta
             {client.mode === 'demo' ? <SparkleDot /> : <Radio size={14} />}
             {client.mode === 'demo' ? '示範模式・此裝置同步' : '即時同步'}
           </span>
-          <span className="round-pill">第 {event.round} 輪</span>
+          <span className="round-pill">第 {event.round} 場</span>
         </div>
         <div className="game-header__account">
           <span className="account-avatar">{session.displayName.slice(0, 1)}</span>
@@ -317,6 +340,17 @@ function GameShell({ client, event, session, actionBusy, appError, onDraw, onSta
         {appError ? <div className="toast toast--inline" role="alert"><WifiOff size={16} /> {appError}</div> : null}
 
         {view === 'competition' && phase === 'REVEALED' ? viewNavigation : null}
+        {view === 'competition' && phase === 'REVEALED' && session.role === 'host' ? (
+          <div className="competition-host-actions" aria-label="主持人新活動控制">
+            <div className="competition-host-actions__copy">
+              <p className="section-eyebrow">HOST DESK</p>
+              <p>{event.competitionId ? '目前比賽會結束並建立空白新活動；舊結果會保存。' : '建立空白新活動，讓所有人重新報到。'}</p>
+            </div>
+            <button className="button button--primary competition-host-actions__button" disabled={actionBusy} onClick={onReset} type="button">
+              <RotateCcw size={17} /> {actionBusy ? '處理中…' : '開啟全新一場'}
+            </button>
+          </div>
+        ) : null}
         {view === 'competition' && phase === 'REVEALED' ? <CompetitionWorkspace key={event.draw?.id} client={client} event={event} session={session} /> : null}
         <div className="game-layout" hidden={view === 'competition' && phase === 'REVEALED'}>
           <div className="game-primary">

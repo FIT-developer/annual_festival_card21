@@ -27,6 +27,36 @@
   color: #fff;
   box-shadow: 0 8px 18px rgba(194, 69, 36, 0.18);
 }
+.competition-host-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 18px;
+  margin: -3px 0 18px;
+  border: 1px solid rgba(194, 69, 36, 0.2);
+  border-radius: 18px;
+  padding: 12px 15px;
+  background: linear-gradient(110deg, #fff5e2, #fffaf1);
+  box-shadow: 0 8px 22px rgba(127, 73, 48, 0.07);
+}
+.competition-host-actions__copy {
+  min-width: 0;
+}
+.competition-host-actions__copy .section-eyebrow {
+  margin-bottom: 3px;
+}
+.competition-host-actions__copy p:last-child {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.55;
+}
+.competition-host-actions__button {
+  flex: 0 0 auto;
+  min-height: 46px;
+}
 .game-layout[hidden] {
   display: none;
 }
