@@ -1,4 +1,4 @@
-import { ArrowRight, Crown, Flower2, LogIn, Sparkles, UsersRound } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Crown, Flower2, LogIn, Sparkles, UsersRound } from 'lucide-react';
 import type { Role } from '../../shared/domain';
 
 interface LandingProps {
@@ -9,6 +9,13 @@ interface LandingProps {
 
 export function Landing({ mode, demoRequested, onOpenAuth }: LandingProps) {
   const isDemo = mode === 'demo' || demoRequested;
+  const switchUrl = new URL(window.location.href);
+  if (isDemo) switchUrl.searchParams.delete('demo');
+  else switchUrl.searchParams.set('demo', '1');
+  const switchHref = `${switchUrl.pathname}${switchUrl.search}${switchUrl.hash}`;
+  const modeDescription = isDemo
+    ? '僅此瀏覽器試玩，不影響正式活動'
+    : mode === 'unconfigured' ? '正式模式尚未開放，可先試玩示範場' : '跨設備即時同步';
 
   return (
     <div className="landing-shell">
@@ -28,7 +35,7 @@ export function Landing({ mode, demoRequested, onOpenAuth }: LandingProps) {
             <small>ANNUAL FESTIVAL</small>
           </span>
         </div>
-        <div className="header-pill"><Sparkles size={15} /> {isDemo ? '示範模式' : '年末限定場'}</div>
+        <div className={`header-pill header-pill--${isDemo ? 'demo' : 'live'}`} data-current-mode={isDemo ? 'demo' : 'live'}><Sparkles size={15} aria-hidden="true" /> {isDemo ? '示範模式' : '正式模式'}</div>
       </header>
 
       <main className="landing-main">
@@ -64,19 +71,20 @@ export function Landing({ mode, demoRequested, onOpenAuth }: LandingProps) {
               <ArrowRight size={20} />
             </button>
           </div>
-          {!isDemo ? (
-            <a className="demo-link" href="?demo=1">
-              <Sparkles size={15} /> 先逛逛示範場 <span>不需要正式帳號</span>
+          <div className="landing-mode-switch">
+            <p id="landing-mode-description" data-mode-description>{modeDescription}</p>
+            <a className={`mode-switch-link mode-switch-link--${isDemo ? 'live' : 'demo'}`} data-mode-switch={isDemo ? 'live' : 'demo'} href={switchHref} aria-describedby="landing-mode-description">
+              {isDemo ? <ArrowLeft size={16} aria-hidden="true" /> : null}
+              {isDemo ? '返回正式模式' : '切換至示範模式'}
+              {!isDemo ? <ArrowRight size={16} aria-hidden="true" /> : null}
             </a>
-          ) : (
-            <div className="demo-link demo-link--static"><Sparkles size={15} /> 這是同一個瀏覽器的示範場</div>
-          )}
+          </div>
         </section>
       </main>
 
       <footer className="landing-footer">
         <span><Flower2 size={16} /> 每個人都有一席之地</span>
-        <span><LogIn size={16} /> 入席後即時同步</span>
+        <span><LogIn size={16} /> {isDemo ? '示範資料僅此瀏覽器同步' : '入席後跨設備即時同步'}</span>
       </footer>
     </div>
   );
