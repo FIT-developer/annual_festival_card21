@@ -1,6 +1,6 @@
 # 工程部尾牙｜決戰 21 點 × 黑馬逆襲
 
-這是一個給 9 位參加者與 1 位主持人的年末尾牙活動系統，包含圓桌分組、線上發牌與選牌、即時計分、跨組積分排名、同分全員比牌、黑馬挑戰與九份固定獎項。正式模式使用 Firebase Authentication + Realtime Database、Cloudflare Workers Free API，以及 GitHub Pages 前端；示範模式只存在於目前瀏覽器的 localStorage，不會連到正式資料。
+這是一個給 9 位參加者與 1 位主持人的年末尾牙活動系統，包含圓桌分組、開賽前玩法確認、線上發牌與選牌、即時計分、跨組積分排名、同分全員比牌、黑馬分段揭曉挑戰與九份固定獎項。正式模式使用 Firebase Authentication + Realtime Database、Cloudflare Workers Free API，以及 GitHub Pages 前端；示範模式只存在於目前瀏覽器的 localStorage，不會連到正式資料。
 
 本專案刻意不使用 Firebase Cloud Functions、Cloud Run、Firestore、Cloud Storage 或其他付費服務。Firebase 必須維持 Spark；Cloudflare Worker 必須維持 Free。`scripts/validate-free.mjs` 只檢查 repository 內的設定，Firebase/Cloudflare 帳戶方案仍要在控制台確認。
 
@@ -60,6 +60,8 @@ npm run worker:deploy:free -- --dry-run
 
 部署完成後，把 Worker URL 填回本機 `.env.local` 的 `VITE_API_BASE_URL`，再重新執行 `npm run setup:prepare`（或手動只更新這個公開欄位）。
 
+更新既有部署時順序固定為先 Worker、後前端：新前端會呼叫 `/api/event/rules`、`/api/competition/horse-reveal`、`/api/competition/horse-start` 等新路由，若前端先上線，玩法確認與黑馬開牌會得到 404。Worker 先上線後、前端更新前，進行中的舊場次不受影響，但不要啟動新的分菜：新分菜會寫入玩法版本，舊前端沒有確認介面，將無法開賽。兩個部署應連續完成，中間不要開新場。
+
 ## GitHub Pages
 
 Repository Settings → Secrets and variables → Actions → Variables 建立以下公開 repository variables：
@@ -109,7 +111,13 @@ read -r -s -p '主持人新憑證：' CREDENTIAL; printf '\n'; printf '%s' "$CRE
 
 正式流程是 9 位參加者登入並報到，主持人登入後才能啟動分菜。抽籤由 Worker 產生，使用 RTDB ETag conditional write 只提交一次；揭曉動畫持續 14 秒，結果與分組由 Realtime Database 即時同步。
 
-分組揭曉後，主持人按粉綠色「開始黑熊組初賽」，再按「發牌」。出賽兩人在自己的裝置看到各自兩張牌，選一張作點數牌、另一張作花色牌並按「完成」；雙方完成後才公開四張及計分。每場使用一副 52 張牌，牌不足四張時由主持人按「洗牌」，保留積分與回合繼續。八人排名確認後，黑馬本人從八張牌背選一張，決定挑戰名次。
+分組揭曉後，9 位參加者各自的裝置會出現不可關閉的「遊戲玩法」說明，必須閱讀並確認；主持人畫面顯示確認進度（n/9），全員確認後才能按粉綠色「開始黑熊組初賽」，Worker 也會在開賽時強制檢查，未全員確認回 409。確認後可隨時從頁首「遊戲玩法」回看，不需要再次確認。此流程沒有主持人略過的入口；舊場次（分組時尚無玩法版本）不受影響，可直接繼續比賽。
+
+開賽後主持人按「發牌」。出賽兩人在自己的裝置看到各自兩張牌，選一張作點數牌、另一張作花色牌並按「完成」；雙方完成後才公開四張及計分，回合勝出者以金色外框與「本回合勝出」標籤標示，平手則不標示。每場使用一副 52 張牌，牌不足四張時由主持人按「洗牌」，保留積分與回合繼續。
+
+八人排名確認後進入黑馬分段揭曉：黑馬本人從八張牌背選一張（其他人只看到選中的牌背移至中央，看不到名次），再由黑馬本人按「開牌」，所有裝置同步翻牌揭曉挑戰名次與對手，最後由主持人按「開始挑戰賽」才進入對決。只能抽一次，主持人不能代抽、代開牌或輸入名次；重新整理可恢復揭曉進度。
+
+正式模式的登入 session 以分頁為單位：同一瀏覽器的不同分頁可各自登入不同身分、互不搶奪，方便一台電腦十視窗演練；關閉分頁等於登出，誤關後需重新輸入 PIN。分頁身分若被其他登入換掉，畫面會明確要求重新登入，不會以錯誤身分送出操作。
 
 ## 本機工具
 
