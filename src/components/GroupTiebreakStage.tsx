@@ -34,6 +34,8 @@ import type { OwnHand } from '../../shared/online-game';
 import type { GameClient } from '../services/game-client';
 import { CardBack, CardFace } from './OnlineMatch';
 import { usePrefersReducedMotion } from './animation';
+import { bucketRankLabels, groupRankRangeLabel, rankOffsetForScore } from './tiebreak-ranks';
+import { useTwoStepConfirm } from './two-step-confirm';
 import '../group-tiebreak.css';
 
 /** Keep the render helpers named after the shared contract for readability. */
@@ -160,6 +162,25 @@ function groupEntries(competition: Competition): { score: number; players: Parti
     .filter(([, players]) => players.length > 1)
     .sort((left, right) => right[0] - left[0])
     .map(([score, players]) => ({ score, players }));
+}
+
+function tiebreakRankOffset(competition: Competition, score: number): number {
+  return rankOffsetForScore(
+    rankings(competition).map((entry) => entry.score),
+    score,
+  );
+}
+
+/** Global rank where a contiguous segment of this group starts. */
+function segmentRankStart(
+  competition: Competition,
+  tiebreak: GroupTiebreakView,
+  players: ParticipantId[],
+): number {
+  const flat = normalizedBuckets(tiebreak).flat();
+  const indexes = players.map((id) => flat.indexOf(id)).filter((index) => index >= 0);
+  const start = indexes.length ? Math.min(...indexes) : 0;
+  return tiebreakRankOffset(competition, tiebreak.score) + start + 1;
 }
 
 function allGroupTiebreaks(competition: Competition): GroupTiebreakView[] {
@@ -468,6 +489,9 @@ function GroupScoreCard({
           <h4>
             {score} 分・{players.length} 人
           </h4>
+          <p data-group-rank-range>
+            {groupRankRangeLabel(tiebreakRankOffset(competition, score), players.length)}
+          </p>
         </div>
         <span
           className={`group-tiebreak-status group-tiebreak-status--${status === '已完成' ? 'done' : status === '進行中' ? 'active' : 'waiting'}`}
@@ -515,12 +539,20 @@ function BucketPreview({
   tiebreak: GroupTiebreakView;
 }) {
   const buckets = normalizedBuckets(tiebreak);
+  const offset = tiebreakRankOffset(competition, tiebreak.score);
+  const labels = bucketRankLabels(
+    offset,
+    buckets.map((bucket) => bucket.length),
+  );
   return (
     <section className="group-tiebreak-buckets" aria-label="同分加賽排名區段">
       <div className="group-tiebreak-subheading">
         <div>
           <h4>排名進度</h4>
-          <p>單人區段已鎖定；仍有多人者只會在下一輪一起再比。</p>
+          <p data-group-rank-range>
+            {groupRankRangeLabel(offset, normalizedPlayers(tiebreak).length)}
+            ；單人區段已鎖定，仍有多人者只會在下一輪一起再比。
+          </p>
         </div>
         <Layers3 size={19} />
       </div>
@@ -532,8 +564,8 @@ function BucketPreview({
               className={`group-tiebreak-bucket${locked ? ' is-locked' : ' is-tied'}`}
               key={`${index}-${bucket.join('-')}`}
             >
-              <span className="group-tiebreak-bucket__rank">
-                {locked ? `第 ${index + 1} 名` : `第 ${index + 1}～${index + bucket.length} 名`}
+              <span className="group-tiebreak-bucket__rank" data-bucket-rank-label>
+                {labels[index]}
               </span>
               <div className="group-tiebreak-bucket__names">
                 {bucket.map((id) => (
@@ -610,19 +642,33 @@ function LiveRound({
       !actionBusy,
   );
   const otherReadyCount = players.filter((id) => playerIsReady(round, id)).length;
+  // Irreversible submission guard: first press arms, second press submits;
+  // changing the chosen point card (reset key) disarms again.
+  const twoStep = useTwoStepConfirm(`${round.id}:${choice ?? 'none'}:${ready}`);
   const completeControl = isOwner ? (
     <div className="group-tiebreak-complete-row">
       <button
         className="button button--primary"
         data-group-complete
+        data-group-complete-armed={twoStep.armed || undefined}
         disabled={!canComplete}
-        onClick={onComplete}
+        onClick={() => {
+          if (twoStep.press()) onComplete();
+        }}
         type="button"
       >
-        <Check size={15} /> {ready ? '已完成選牌' : actionBusy ? '送出中…' : '完成我的選牌'}
+        <Check size={15} />{' '}
+        {ready
+          ? '已完成選牌'
+          : actionBusy
+            ? '送出中…'
+            : twoStep.armed
+              ? '確定送出？送出後不能改'
+              : '完成我的選牌（送出後不能改）'}
       </button>
       {!ready && !bothVisible ? <span>等待兩張牌公開後即可選牌。</span> : null}
       {!ready && bothVisible && choice === null ? <span>請先點選點數牌。</span> : null}
+      {!ready && twoStep.armed ? <span>再按一次才會送出；改選點數牌會取消確認。</span> : null}
     </div>
   ) : null;
   return (
@@ -718,10 +764,13 @@ function PublicRound({
   round,
   players,
   highlightWinner = false,
+  rankStart = 1,
 }: {
   round: GroupTiebreakRoundView;
   players: ParticipantId[];
   highlightWinner?: boolean;
+  /** Global rank this round's segment starts at (not always 1). */
+  rankStart?: number;
 }) {
   const buckets = derivedBuckets(round, players);
   const winnerId = highlightWinner && buckets[0]?.length === 1 ? buckets[0][0] : null;
@@ -763,7 +812,11 @@ function PublicRound({
             className={`group-tiebreak-public-bucket${bucket.length > 1 ? ' is-tied' : ''}`}
             key={`${index}-${bucket.join('-')}`}
           >
-            {index + 1}. {bucket.map((id) => participantName(id)).join('、')}
+            第 {rankStart + buckets.slice(0, index).reduce((sum, item) => sum + item.length, 0)}
+            {bucket.length > 1
+              ? `～${rankStart + buckets.slice(0, index + 1).reduce((sum, item) => sum + item.length, 0) - 1}`
+              : ''}{' '}
+            名・{bucket.map((id) => participantName(id)).join('、')}
             {bucket.length > 1 ? '（仍同分）' : ''}
           </span>
         ))}
@@ -772,7 +825,15 @@ function PublicRound({
   );
 }
 
-function History({ tiebreak, excludeId }: { tiebreak: GroupTiebreakView; excludeId?: string }) {
+function History({
+  competition,
+  tiebreak,
+  excludeId,
+}: {
+  competition: Competition;
+  tiebreak: GroupTiebreakView;
+  excludeId?: string;
+}) {
   const rounds = allRounds(tiebreak).filter((round) => round.id !== excludeId);
   if (!rounds.length) return null;
   return (
@@ -789,6 +850,11 @@ function History({ tiebreak, excludeId }: { tiebreak: GroupTiebreakView; exclude
           <PublicRound
             key={round.id}
             players={round.players?.length ? round.players : normalizedPlayers(tiebreak)}
+            rankStart={segmentRankStart(
+              competition,
+              tiebreak,
+              round.players?.length ? round.players : normalizedPlayers(tiebreak),
+            )}
             round={round}
           />
         ))}
@@ -1076,6 +1142,18 @@ export function GroupTiebreakStage({
     run,
   ]);
 
+  const revealFirst = Boolean(publicRound && onlineRound?.phase === 'REVEALED');
+  const publicRoundRef = useRef<HTMLDivElement | null>(null);
+  const publicRoundId = revealFirst ? publicRound?.id : null;
+  useEffect(() => {
+    if (!publicRoundId) return;
+    if (!window.matchMedia('(max-width: 768px)').matches) return;
+    publicRoundRef.current?.scrollIntoView({
+      block: 'start',
+      behavior: reducedMotion ? 'auto' : 'smooth',
+    });
+  }, [publicRoundId, reducedMotion]);
+
   const confirmRanking = useCallback(() => {
     if (!isHost || busy || actionBusy || !canConfirmRankingShared(competition)) return;
     const order = resolvedRankingOrderShared(competition);
@@ -1188,7 +1266,12 @@ export function GroupTiebreakStage({
                   .map((id) => participantName(id))
                   .join('、')}
               </h3>
-              <p>
+              <p data-group-rank-range>
+                {groupRankRangeLabel(
+                  tiebreakRankOffset(competition, viewed.score),
+                  normalizedPlayers(viewed).length,
+                )}
+                。
                 {viewed.status === 'COMPLETED'
                   ? '本群順位已確定，最後揭牌與歷史紀錄保留於下方。'
                   : `本群目前 ${remaining} 張牌；下一輪需 ${needed} 張。仍同分者會一起再比，已分出者的順位保留。`}
@@ -1209,6 +1292,34 @@ export function GroupTiebreakStage({
             </span>
           </div>
 
+          {revealFirst ? <>          {publicRound ? (
+            <div
+              ref={publicRoundRef}
+              data-group-reveal-first={revealFirst || undefined}
+              className={revealFirst ? 'group-tiebreak-reveal-first' : undefined}
+            >
+              <PublicRound
+                players={
+                  publicRound.players?.length
+                    ? publicRound.players
+                    : livePlayers.length
+                      ? livePlayers
+                      : normalizedPlayers(viewed)
+                }
+                rankStart={segmentRankStart(
+                  competition,
+                  viewed,
+                  publicRound.players?.length
+                    ? publicRound.players
+                    : livePlayers.length
+                      ? livePlayers
+                      : normalizedPlayers(viewed),
+                )}
+                round={publicRound}
+                highlightWinner={!roundSelecting && (onlineRound?.phase === 'REVEALED' || viewed.status === 'COMPLETED')}
+              />
+            </div>
+          ) : null}</> : null}
           {viewed.status === 'ACTIVE' && !roundSelecting ? (
             <div className="group-tiebreak-host-controls">
               <div>
@@ -1251,9 +1362,6 @@ export function GroupTiebreakStage({
               )}
             </div>
           ) : null}
-
-          <BucketPreview competition={competition} tiebreak={viewed} />
-
           {activeRoundMatches && onlineRound && onlineRound.phase === 'SELECTING' ? (
             <LiveRound
               actionBusy={actionBusy}
@@ -1270,21 +1378,36 @@ export function GroupTiebreakStage({
               tiebreak={viewed}
             />
           ) : null}
-
-          {publicRound ? (
-            <PublicRound
-              players={
-                publicRound.players?.length
-                  ? publicRound.players
-                  : livePlayers.length
-                    ? livePlayers
-                    : normalizedPlayers(viewed)
-              }
-              round={publicRound}
-              highlightWinner={!roundSelecting && (onlineRound?.phase === 'REVEALED' || viewed.status === 'COMPLETED')}
-            />
-          ) : null}
-          <History tiebreak={viewed} excludeId={publicRound?.id} />
+          <BucketPreview competition={competition} tiebreak={viewed} />
+          {!revealFirst ? <>          {publicRound ? (
+            <div
+              ref={publicRoundRef}
+              data-group-reveal-first={revealFirst || undefined}
+              className={revealFirst ? 'group-tiebreak-reveal-first' : undefined}
+            >
+              <PublicRound
+                players={
+                  publicRound.players?.length
+                    ? publicRound.players
+                    : livePlayers.length
+                      ? livePlayers
+                      : normalizedPlayers(viewed)
+                }
+                rankStart={segmentRankStart(
+                  competition,
+                  viewed,
+                  publicRound.players?.length
+                    ? publicRound.players
+                    : livePlayers.length
+                      ? livePlayers
+                      : normalizedPlayers(viewed),
+                )}
+                round={publicRound}
+                highlightWinner={!roundSelecting && (onlineRound?.phase === 'REVEALED' || viewed.status === 'COMPLETED')}
+              />
+            </div>
+          ) : null}</> : null}
+          <History competition={competition} tiebreak={viewed} excludeId={publicRound?.id} />
         </section>
       ) : null}
 
@@ -1300,7 +1423,7 @@ export function GroupTiebreakStage({
               {group.score} 分群・{group.players.map(participantName).join('、')} 的已完成比牌
             </summary>
             <BucketPreview competition={competition} tiebreak={group} />
-            <History tiebreak={group} />
+            <History competition={competition} tiebreak={group} />
           </details>
         ))}
 
@@ -1347,7 +1470,7 @@ export function CompletedGroupTiebreaks({ competition }: { competition: Competit
             {group.score} 分群・{group.players.map(participantName).join('、')}
           </summary>
           <BucketPreview competition={competition} tiebreak={group} />
-          <History tiebreak={group} />
+          <History competition={competition} tiebreak={group} />
         </details>
       ))}
     </section>

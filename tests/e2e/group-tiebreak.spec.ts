@@ -8,6 +8,7 @@ import {
   openFixture,
   readCompetition,
   readOnline,
+  confirmGroupComplete,
   type DemoFixture,
 } from './online-fixtures';
 import {
@@ -121,8 +122,7 @@ async function completeGroupPlayer(page: Page, pointIndex: 0 | 1 = 0) {
   await expect(page.locator('[data-group-point]')).toHaveCount(2, { timeout: 15_000 });
   await expect(page.locator(`[data-group-point="${pointIndex}"]`)).toBeEnabled();
   await page.locator(`[data-group-point="${pointIndex}"]`).click();
-  await expect(page.locator('[data-group-complete]')).toBeEnabled();
-  await page.locator('[data-group-complete]').click();
+  await confirmGroupComplete(page);
   // Wait for this player's own submission to register.  Generic text such as
   // 等待/已鎖定 already exists on the stage before submitting, so it cannot
   // prove the async demo mutation (Web Lock + localStorage write) finished.

@@ -2,6 +2,7 @@ import {
   acknowledgeMatchResult as acknowledgeCompetitionResult,
   applyCompetitionCommand,
   groupTiebreakDealPlayers,
+  normalizeCards,
   normalizeCompetition,
   recordGroupTiebreakRound,
   type Card,
@@ -1546,6 +1547,34 @@ function resetDeckForReshuffle(state: OnlineGame, matchId: string, randomBytes: 
   };
 }
 
+/**
+ * A correction may only reassign the point/suit roles of the cards that
+ * were actually dealt in that round: each player's pair must keep exactly
+ * the same two cards (in either order). Inventing or swapping in other
+ * cards would corrupt the private deck, so it stays forbidden online.
+ */
+function assertCorrectionKeepsDealtCards(state: OnlineGame, command: CompetitionCommand): void {
+  if (command.type !== 'correct-round') return;
+  const match = state.competition.matches[command.matchId];
+  const round = match?.rounds[String(command.roundNumber)];
+  if (!match || !round) fail('MANUAL_ROUND_FORBIDDEN');
+  let corrected: [CardPair, CardPair];
+  try {
+    corrected = normalizeCards(command.cards);
+  } catch {
+    fail('MANUAL_ROUND_FORBIDDEN');
+  }
+  for (const index of [0, 1] as const) {
+    const before = round!.cards[index].map(cardKey).sort();
+    const after = corrected![index].map(cardKey).sort();
+    if (before[0] !== after[0] || before[1] !== after[1])
+      fail(
+        'MANUAL_ROUND_FORBIDDEN',
+        '更正只能交換該回合已發出牌面的點數牌與花色牌用途，不能更換牌面。',
+      );
+  }
+}
+
 /** Apply a host-only legacy command through the same private aggregate. */
 export function applyHostCommand(
   input: OnlineGame,
@@ -1555,8 +1584,8 @@ export function applyHostCommand(
 ): OnlineGame {
   const state = copyForTransition(input);
   const at = validateNow(now);
-  if (command.type === 'submit-round' || command.type === 'correct-round')
-    fail('MANUAL_ROUND_FORBIDDEN');
+  if (command.type === 'submit-round') fail('MANUAL_ROUND_FORBIDDEN');
+  assertCorrectionKeepsDealtCards(state, command);
   if (command.type === 'horse-draw') fail('MANUAL_HORSE_DRAW_FORBIDDEN');
   // New online tiebreaks are always simultaneous groups.  Existing legacy
   // pair matches remain playable through deal/choice and are not rewritten.
@@ -1621,7 +1650,40 @@ export function applyHostCommand(
   }
 
   const switching = command.type === 'start-next' || command.type === 'start-group-tiebreak';
-  state.competition = applyCompetitionCommand(state.competition, command, at);
+  const effectiveCommand: CompetitionCommand =
+    command.type === 'correct-round'
+      ? {
+          ...command,
+          // Slot metadata follows the corrected roles, not the dealt order.
+          cards: normalizeCards(command.cards).map(
+            (pair) =>
+              [
+                { ...pair[0], use: 'point' as const },
+                { ...pair[1], use: 'suit' as const },
+              ] as CardPair,
+          ) as [CardPair, CardPair],
+        }
+      : command;
+  state.competition = applyCompetitionCommand(state.competition, effectiveCommand, at);
+  if (
+    command.type === 'correct-round' &&
+    state.round &&
+    state.round.matchId === command.matchId &&
+    state.round.roundNumber === command.roundNumber
+  ) {
+    // Keep the private round's locked choices describing the corrected
+    // point/suit assignment; the dealt hands themselves never change.
+    const match = state.competition.matches[command.matchId];
+    const round = match?.rounds[String(command.roundNumber)];
+    if (match && round) {
+      match.players.forEach((playerId, index) => {
+        const hand = state.round!.hands[playerId];
+        if (!hand) return;
+        const pointAt = hand.findIndex((card) => cardKey(card) === cardKey(round.cards[index][0]));
+        if (pointAt === 0 || pointAt === 1) state.round!.choices[playerId] = pointAt;
+      });
+    }
+  }
   // A horse-climb advance (`finalize` while the horse keeps winning) opens
   // the next battle instead of finalizing: it is a match switch, so the
   // stale revealed round is dropped and the new battle gets its own deck.

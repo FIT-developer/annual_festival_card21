@@ -9,6 +9,7 @@ import {
   waitForDealFinished,
   type DemoFixture,
   card,
+  confirmCompleteHand,
 } from './online-fixtures';
 import { dealRound, projectCompetition } from '../../shared/online-game';
 
@@ -125,8 +126,8 @@ test.describe('online card competition demo', () => {
         brian.locator('[data-point-card="1"]').click(),
       ]);
       await Promise.all([
-        jacky.locator('[data-complete-hand]').click(),
-        brian.locator('[data-complete-hand]').click(),
+        confirmCompleteHand(jacky),
+        confirmCompleteHand(brian),
       ]);
 
       await expect
@@ -227,7 +228,7 @@ test.describe('online card competition demo', () => {
       await Promise.all([waitForDealFinished(a), waitForDealFinished(b)]);
       await b.locator('[data-point-card="1"]').click();
       await a.locator('[data-point-card="0"]').click();
-      await a.locator('[data-complete-hand]').click();
+      await confirmCompleteHand(a);
       await expect(host.locator('.oc-ready-list')).toContainText('Jacky・已完成');
       await expect(b.locator('[data-point-card="1"]')).toHaveAttribute('aria-pressed', 'true');
       expect((await readCompetition(host, drawId)).onlineRound?.phase).toBe('SELECTING');
@@ -236,7 +237,7 @@ test.describe('online card competition demo', () => {
       await expect(a.locator('.oc-lock-chip')).toBeVisible();
       await expect(a.locator('[data-point-card="0"]')).toBeDisabled();
       await expect(a.locator('.oc-owner-hand .oc-card-face--hand')).toHaveCount(2);
-      await b.locator('[data-complete-hand]').click();
+      await confirmCompleteHand(b);
       await expect(host.locator('[data-public-round] .oc-public-card')).toHaveCount(4);
       expect((await readCompetition(host, drawId)).matches['preliminary:bear'].totals).toEqual([
         22, 0,

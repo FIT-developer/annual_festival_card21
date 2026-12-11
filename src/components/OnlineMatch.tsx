@@ -30,6 +30,7 @@ import type { OwnHand } from '../../shared/online-game';
 import type { GameClient } from '../services/game-client';
 import { MascotSprite } from './TableScene';
 import { usePrefersReducedMotion } from './animation';
+import { useTwoStepConfirm } from './two-step-confirm';
 import '../online-cards.css';
 
 export interface OnlineMatchProps {
@@ -40,6 +41,8 @@ export interface OnlineMatchProps {
   onAdvance?: (force: boolean) => void;
   advanceLabel?: string;
   busy?: boolean;
+  /** Host-only correction entry for a revealed round of the latest match. */
+  onCorrectRound?: (matchId: string, roundNumber: number) => void;
 }
 
 /** Let the reveal and victory notice land before the confirm bar slides in. */
@@ -248,6 +251,7 @@ export function OnlineMatch({
   onAdvance,
   advanceLabel = '開始下一組初賽',
   busy = false,
+  onCorrectRound,
 }: OnlineMatchProps) {
   const match = activeMatch(competition);
   const onlineRound = competition.onlineRound ?? null;
@@ -651,7 +655,22 @@ export function OnlineMatch({
             />
           ) : onlineRound?.phase === 'REVEALED' || publicRound ? (
             publicRound ? (
-              <PublicRound round={publicRound} players={match.players} match={match} />
+              <>
+                <PublicRound round={publicRound} players={match.players} match={match} />
+                {isHost && onCorrectRound ? (
+                  <div className="oc-correct-row">
+                    <button
+                      className="oc-button oc-button--ghost oc-button--small"
+                      data-correct-round={publicRound.roundNumber}
+                      disabled={busy || actionBusy}
+                      onClick={() => onCorrectRound(match.id, publicRound.roundNumber)}
+                      type="button"
+                    >
+                      更正此回合（主持人）
+                    </button>
+                  </div>
+                ) : null}
+              </>
             ) : (
               <div className="oc-sync-note" role="status">
                 <Clock3 size={18} /> 公開牌面正在同步，請稍候。
@@ -663,7 +682,17 @@ export function OnlineMatch({
 
           {history.length > 0 &&
           (!publicRound || history.some((round) => round.id !== publicRound?.id)) ? (
-            <PublicHistory rounds={history} players={match.players} currentId={publicRound?.id} />
+            <PublicHistory
+              rounds={history}
+              players={match.players}
+              currentId={publicRound?.id}
+              onCorrectRound={
+                isHost && onCorrectRound
+                  ? (roundNumber) => onCorrectRound(match.id, roundNumber)
+                  : undefined
+              }
+              correctBusy={busy || actionBusy}
+            />
           ) : null}
 
           {matchDone ? <CompletionNotice match={match} players={match.players} /> : null}
@@ -997,6 +1026,11 @@ function OwnerHand({
     (selectedPointIndex !== 0 && selectedPointIndex !== 1) ||
     actionBusy ||
     busy;
+  // Irreversible submission guard: first press arms, second press submits;
+  // changing the chosen point card (reset key) disarms again.
+  const twoStep = useTwoStepConfirm(
+    `${ownHand.roundId}:${selectedPointIndex ?? 'none'}:${submitted}`,
+  );
   return (
     <div className="oc-owner-hand" data-owner-hand data-player-index={ownPlayerIndex}>
       <div className="oc-owner-hand__header">
@@ -1093,16 +1127,31 @@ function OwnerHand({
           選擇無法更改。
         </p>
       ) : (
-        <button
-          className="oc-button oc-button--primary oc-complete"
-          data-complete-hand
-          data-confirm-hand
-          disabled={completeDisabled}
-          onClick={onComplete}
-          type="button"
-        >
-          <Send size={17} /> {actionBusy ? '送出中…' : '完成選擇'}
-        </button>
+        <>
+          <button
+            className="oc-button oc-button--primary oc-complete"
+            data-complete-hand
+            data-confirm-hand
+            data-complete-armed={twoStep.armed || undefined}
+            disabled={completeDisabled}
+            onClick={() => {
+              if (twoStep.press()) onComplete();
+            }}
+            type="button"
+          >
+            <Send size={17} />{' '}
+            {actionBusy
+              ? '送出中…'
+              : twoStep.armed
+                ? '確定送出？送出後不能改'
+                : '完成選擇（送出後不能改）'}
+          </button>
+          {twoStep.armed ? (
+            <p className="oc-note" role="status">
+              再按一次才會送出；改選點數牌會取消確認。
+            </p>
+          ) : null}
+        </>
       )}
     </div>
   );
@@ -1344,10 +1393,14 @@ function PublicHistory({
   rounds,
   players,
   currentId,
+  onCorrectRound,
+  correctBusy = false,
 }: {
   rounds: MatchRound[];
   players: [ParticipantId, ParticipantId];
   currentId?: string;
+  onCorrectRound?: (roundNumber: number) => void;
+  correctBusy?: boolean;
 }) {
   const oldRounds = rounds.filter((round) => round.id !== currentId);
   if (!oldRounds.length) return null;
@@ -1373,6 +1426,17 @@ function PublicHistory({
                 ? '點數平手'
                 : `${participantName(players[round.pointWinner])} 點數勝出・×${round.multiplier}`}
             </small>
+            {onCorrectRound ? (
+              <button
+                className="oc-button oc-button--ghost oc-button--small"
+                data-correct-round={round.roundNumber}
+                disabled={correctBusy}
+                onClick={() => onCorrectRound(round.roundNumber)}
+                type="button"
+              >
+                更正此回合
+              </button>
+            ) : null}
           </div>
         ))}
       </div>

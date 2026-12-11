@@ -1506,3 +1506,6 @@
   .oc-deck-card { display: flex; }
   .oc-deck-count { justify-content: flex-start; }
 }
+
+.oc-correct-row { display: flex; justify-content: flex-end; margin-top: 10px; }
+.oc-complete[data-complete-armed] { background: #b3261e; border-color: #8c1d18; }

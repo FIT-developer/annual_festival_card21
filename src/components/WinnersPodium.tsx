@@ -8,7 +8,14 @@ import '../winners-podium.css';
 const MEDALS = ['gold', 'silver', 'bronze'] as const;
 const TITLES = ['冠軍', '亞軍', '季軍'];
 
-export function WinnersPodium({ competition }: { competition: Competition }) {
+export function WinnersPodium({
+  competition,
+  revealed = [true, true, true],
+}: {
+  competition: Competition;
+  /** Ceremony reveal state per podium rank (1st, 2nd, 3rd). */
+  revealed?: [boolean, boolean, boolean];
+}) {
   if (!competition.finalRanking || competition.finalRanking.length < 3) return null;
   return (
     <div className="winners-podium" aria-label="榮耀前三名" data-winners-podium>
@@ -22,10 +29,12 @@ export function WinnersPodium({ competition }: { competition: Competition }) {
         );
         const score = preliminary?.totals[preliminary.players.indexOf(id)];
         const horse = id === competition.horseId;
+        const isRevealed = revealed[index] !== false;
         return (
           <article
             className={`podium-card podium-card--${MEDALS[index]}`}
             data-podium-rank={index + 1}
+            data-podium-masked={isRevealed ? undefined : true}
             key={id}
           >
             <div className="podium-card__shine" aria-hidden="true" />
@@ -42,13 +51,15 @@ export function WinnersPodium({ competition }: { competition: Competition }) {
               {index === 0 ? <Crown /> : <Medal />}
             </span>
             <span className="podium-card__rank">{String(index + 1).padStart(2, '0')}</span>
-            <h4>{player.name}</h4>
+            <h4>{isRevealed ? player.name : '？？？'}</h4>
             <span className="podium-card__team">
               <MascotSprite group={competition.assignments[id]} small />
-              {horse ? '黑馬挑戰者' : '今晚的榮耀得主'}
+              {isRevealed ? (horse ? '黑馬挑戰者' : '今晚的榮耀得主') : '等待主持人揭曉'}
             </span>
             <div className="podium-card__score">
-              {score === undefined ? (
+              {!isRevealed ? (
+                <b>尚未揭曉</b>
+              ) : score === undefined ? (
                 <b>黑馬挑戰順位</b>
               ) : (
                 <>

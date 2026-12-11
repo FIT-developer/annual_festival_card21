@@ -306,11 +306,40 @@ export async function waitForDealFinished(page: Page) {
   });
 }
 
+/** Two-step irreversible submit: first press arms, second press sends. */
+export async function confirmCompleteHand(page: Page) {
+  const button = page.locator('[data-complete-hand]');
+  await expect(button).toBeEnabled();
+  await button.click();
+  await expect(button).toHaveAttribute('data-complete-armed', 'true');
+  await button.click();
+}
+
+export async function confirmGroupComplete(page: Page) {
+  const button = page.locator('[data-group-complete]');
+  await expect(button).toBeEnabled();
+  await button.click();
+  await expect(button).toHaveAttribute('data-group-complete-armed', 'true');
+  await button.click();
+}
+
+/** Host reveals 3rd, then 2nd, then 1st before awards can be confirmed. */
+export async function revealTopThree(host: Page) {
+  for (const step of [1, 2, 3]) {
+    const button = host.locator(`[data-award-reveal-next="${step}"]`);
+    await expect(button).toBeEnabled();
+    await button.click();
+    await expect(host.locator('[data-award-reveal-step]')).toHaveAttribute(
+      'data-award-reveal-step',
+      String(step),
+    );
+  }
+}
+
 export async function chooseAndComplete(page: Page, index: 0 | 1) {
   await waitForDealFinished(page);
   await page.locator(`[data-point-card="${index}"]`).click();
-  await expect(page.locator('[data-complete-hand]')).toBeEnabled();
-  await page.locator('[data-complete-hand]').click();
+  await confirmCompleteHand(page);
   await expect(page.locator('.oc-success')).toBeVisible();
 }
 

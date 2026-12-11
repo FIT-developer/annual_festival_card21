@@ -59,9 +59,17 @@ async function expectPanelLayout(page: Page, label: string) {
     return { width: innerWidth, table: rect('.table-panel'), controls: rect('.host-controls'), groups: rect('.groups-panel'), rules: rect('.rules-card') };
   });
   if (panels.width <= 820) {
-    expect(panels.controls.top - panels.table.bottom, `${label} controls immediately after table`).toBeGreaterThanOrEqual(10);
-    expect(panels.groups.top - panels.controls.bottom, `${label} controls before results`).toBeGreaterThanOrEqual(10);
-    expect(panels.table.top - panels.rules.bottom, `${label} instructions first`).toBeGreaterThanOrEqual(10);
+    const seating = await page.locator('[data-seating]').count();
+    if (seating) {
+      // Seating: check-in / host controls first, then table, then rules.
+      expect(panels.table.top - panels.controls.bottom, `${label} controls before table`).toBeGreaterThanOrEqual(10);
+      expect(panels.rules.top - panels.table.bottom, `${label} instructions after table`).toBeGreaterThanOrEqual(10);
+      expect(panels.groups.top - panels.rules.bottom, `${label} results last`).toBeGreaterThanOrEqual(10);
+    } else {
+      expect(panels.controls.top - panels.table.bottom, `${label} controls immediately after table`).toBeGreaterThanOrEqual(10);
+      expect(panels.groups.top - panels.controls.bottom, `${label} controls before results`).toBeGreaterThanOrEqual(10);
+      expect(panels.table.top - panels.rules.bottom, `${label} instructions first`).toBeGreaterThanOrEqual(10);
+    }
   } else {
     expect(panels.controls.left - panels.table.right, `${label} desktop control sidebar`).toBeGreaterThanOrEqual(10);
     expect(panels.groups.top - panels.table.bottom, `${label} desktop results below table`).toBeGreaterThanOrEqual(10);
@@ -69,16 +77,22 @@ async function expectPanelLayout(page: Page, label: string) {
   }
 }
 
-test('mobile instructions come first and can stay collapsed while the draw updates', async ({ page }) => {
+test('mobile seating controls come first, instructions start collapsed and can stay collapsed while the draw updates', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await openDemo(page);
   await loginHost(page);
   await expectPanelLayout(page, 'mobile ready');
+  // First screen: identity, check-in progress and the start control.
+  await expect(page.locator('[data-current-user-name]')).toHaveText('主持人');
+  await expect(page.locator('.checkin-meter')).toBeInViewport();
+  await expect(page.getByRole('button', { name: '啟動分菜' })).toBeInViewport();
   const instructions = page.locator('.rules-card');
+  await expect(instructions).not.toHaveAttribute('open');
+  await expect(instructions.locator('ol')).toBeHidden();
+  await instructions.locator('summary').click();
   await expect(instructions).toHaveAttribute('open', '');
   await instructions.locator('summary').click();
   await expect(instructions).not.toHaveAttribute('open');
-  await expect(instructions.locator('ol')).toBeHidden();
   await page.getByRole('button', { name: '啟動分菜' }).click();
   await expect(page.locator('.lazy-susan--active')).toHaveCount(1);
   await expect(page.getByRole('button', { name: '分菜進行中…' })).toBeDisabled();

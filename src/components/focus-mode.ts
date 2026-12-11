@@ -2,8 +2,8 @@ import { useEffect, useRef, type RefObject } from 'react';
 import type { Competition } from '../../shared/competition';
 
 /**
- * Mobile "match in progress" focus mode: while a match, tiebreak, or the
- * horse draw needs operating or watching, the page chrome (header, banner,
+ * Mobile "match in progress" focus mode: while a match, tiebreak, the
+ * horse draw, or the award ceremony needs operating or watching, the page chrome (header, banner,
  * view tabs, host desk, panel heading) moves after the action area and a
  * compact sticky status bar takes its place. Desktop keeps the rich layout;
  * the reordering is CSS-only under the mobile breakpoint.
@@ -13,7 +13,9 @@ export function isCompetitionFocusStatus(status: Competition['status'] | undefin
     status === 'PRELIMINARY' ||
     status === 'TIEBREAK' ||
     status === 'HORSE_DRAW' ||
-    status === 'HORSE_BATTLE'
+    status === 'HORSE_BATTLE' ||
+    status === 'FINALIZED' ||
+    status === 'AWARDS'
   );
 }
 

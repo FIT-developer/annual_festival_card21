@@ -7,6 +7,7 @@ import {
   Clock3,
   Coins,
   Crown,
+  LockKeyhole,
   Dices,
   Medal,
   ShieldCheck,
@@ -17,7 +18,10 @@ import {
 import type { EventSnapshot, GroupId, ParticipantId, Session } from '../../shared/domain';
 import { PARTICIPANTS } from '../../shared/domain';
 import {
+  awardRevealStep,
+  canCorrectMatch,
   horseClimbState,
+  isAwardRankRevealed,
   pendingResultMatch,
   type Card,
   type Competition,
@@ -33,6 +37,7 @@ import { CompletedGroupTiebreaks, GroupTiebreakStage } from './GroupTiebreakStag
 import { WinnersPodium } from './WinnersPodium';
 import { OnlineHorseDraw } from './OnlineHorseDraw';
 import { usePrefersReducedMotion } from './animation';
+import { ConfirmDialog } from './Modal';
 import { isCompetitionFocusStatus, useFocusAutoScroll } from './focus-mode';
 
 export interface CompetitionPanelProps {
@@ -143,6 +148,13 @@ export function CompetitionPanel({
   const [busy, setBusy] = useState(false);
   const [localError, setLocalError] = useState('');
   const [rankAnimated, setRankAnimated] = useState(false);
+  const [correction, setCorrection] = useState<{
+    matchId: string;
+    roundNumber: number;
+    swap: [boolean, boolean];
+    reason: string;
+  } | null>(null);
+  const [awardsExpanded, setAwardsExpanded] = useState(false);
   const reducedMotion = usePrefersReducedMotion();
   const host = session.role === 'host';
   const revealed = event.phase === 'REVEALED';
@@ -179,8 +191,10 @@ export function CompetitionPanel({
     setLocalError('');
     try {
       await operation();
+      return true;
     } catch (e) {
       setLocalError(e instanceof Error ? e.message : '操作未完成，請稍後再試。');
+      return false;
     } finally {
       setBusy(false);
     }
@@ -195,6 +209,32 @@ export function CompetitionPanel({
   const start = () => {
     if (host && revealed && !busy) void run(onStart);
   };
+  const openCorrection = (matchId: string, roundNumber: number) => {
+    if (!host || !competition || !canCorrectMatch(competition, matchId)) return;
+    setCorrection({ matchId, roundNumber, swap: [false, false], reason: '' });
+  };
+  const correctionMatch = correction ? competition?.matches[correction.matchId] : undefined;
+  const correctionRound = correctionMatch?.rounds[String(correction?.roundNumber)];
+  const submitCorrection = async () => {
+    if (!correction || !correctionRound || busy) return;
+    const cards = correctionRound.cards.map((pair, index) => {
+      const ordered = correction.swap[index] ? [pair[1], pair[0]] : [pair[0], pair[1]];
+      return [
+        { ...ordered[0], use: 'point' as const },
+        { ...ordered[1], use: 'suit' as const },
+      ];
+    }) as [[Card, Card], [Card, Card]];
+    const ok = await run(() =>
+      onCommand({
+        type: 'correct-round',
+        matchId: correction.matchId,
+        roundNumber: correction.roundNumber,
+        cards,
+        reason: correction.reason.trim(),
+      }),
+    );
+    if (ok) setCorrection(null);
+  };
   const shownError = error || localError;
   // Stage transitions scroll the mobile action area back to the top once.
   // Declared before the early return so hook order never changes.
@@ -203,6 +243,7 @@ export function CompetitionPanel({
     competition?.activeMatchId ?? '',
     competition?.onlineRound?.id ?? '',
     competition?.onlineRound?.phase ?? '',
+    competition ? awardRevealStep(competition) : '',
   ].join(':');
   useFocusAutoScroll(stageKey, panelRef, reducedMotion);
 
@@ -285,6 +326,9 @@ export function CompetitionPanel({
           onAdvance={onAdvance}
           advanceLabel={advanceLabel}
           busy={busy}
+          onCorrectRound={
+            host && match && canCorrectMatch(competition, match.id) ? openCorrection : undefined
+          }
         />
       ) : null}
       {showTiebreakStage ? (
@@ -317,6 +361,14 @@ export function CompetitionPanel({
                 : '等待主持人開始下一場挑戰'
             }
             onFinalize={pendingResult ? undefined : () => finalize()}
+            nextTargetNotice={
+              session.participantId && climb.nextTargetId === session.participantId
+                ? {
+                    rank: climbNextRank,
+                    horseName: displayPlayer(competition, competition.horseId).name,
+                  }
+                : undefined
+            }
           />
         ) : (
           <FinalizeCard
@@ -343,6 +395,11 @@ export function CompetitionPanel({
             rows={finalRows}
             horseId={competition.horseId}
             animate={rankAnimated && !reducedMotion}
+            host={host}
+            busy={busy}
+            expanded={awardsExpanded}
+            onToggleExpanded={() => setAwardsExpanded((value) => !value)}
+            onReveal={(step) => send({ type: 'award-reveal', step })}
           />
           <AwardsStage
             competition={competition}
@@ -350,6 +407,7 @@ export function CompetitionPanel({
             host={host}
             busy={busy}
             confirmed={competition.status === 'AWARDS'}
+            expanded={awardsExpanded}
             onConfirm={() => send({ type: 'awards' })}
           />
         </>
@@ -359,17 +417,90 @@ export function CompetitionPanel({
           <summary>
             最近完成：{players[0].name} {match.totals[0]} 分・{players[1].name} {match.totals[1]} 分
           </summary>
-          <History rounds={matchRounds(match)} players={players} />
+          <History
+            rounds={matchRounds(match)}
+            players={players}
+            onCorrectRound={
+              host && canCorrectMatch(competition, match.id)
+                ? (roundNumber) => openCorrection(match.id, roundNumber)
+                : undefined
+            }
+            correctBusy={busy}
+          />
         </details>
       ) : null}
       <CompletedMatches
         competition={competition}
         currentId={showMatch || showTiebreakStage ? match?.id : undefined}
+        onCorrectRound={host ? openCorrection : undefined}
+        correctBusy={busy}
       />
       {!showTiebreakStage ? (
         <CompletedGroupTiebreaks competition={competition} />
       ) : null}
       <RulesCard tiebreak={showTiebreakStage} />
+      <ConfirmDialog
+        open={Boolean(correction && correctionMatch && correctionRound)}
+        title={`更正第 ${correction?.roundNumber ?? ''} 回合`}
+        description="更正只能交換該回合已發出牌面的點數牌與花色牌用途，不能更換牌面。送出後分數會重新計算，可能改變勝負與後續流程；若比賽已結束，雙方必須重新確認結果。"
+        confirmLabel="確定更正"
+        busy={busy}
+        confirmDisabled={
+          !correction ||
+          (!correction.swap[0] && !correction.swap[1]) ||
+          correction.reason.trim().length === 0
+        }
+        onCancel={() => !busy && setCorrection(null)}
+        onConfirm={() => void submitCorrection()}
+      >
+        {correction && correctionMatch && correctionRound ? (
+          <div className="competition-correction" data-correction-dialog>
+            {correctionMatch.players.map((playerId, index) => (
+              <label className="competition-correction__row" key={playerId}>
+                <input
+                  type="checkbox"
+                  data-correction-swap={index}
+                  checked={correction.swap[index]}
+                  disabled={busy}
+                  onChange={(event) =>
+                    setCorrection((current) =>
+                      current
+                        ? {
+                            ...current,
+                            swap: current.swap.map((value, item) =>
+                              item === index ? event.target.checked : value,
+                            ) as [boolean, boolean],
+                          }
+                        : current,
+                    )
+                  }
+                />
+                <span>
+                  <b>{displayPlayer(competition, playerId).name}</b>：點數{' '}
+                  {cardText(correctionRound.cards[index][correction.swap[index] ? 1 : 0])}／花色{' '}
+                  {cardText(correctionRound.cards[index][correction.swap[index] ? 0 : 1])}
+                  <small>勾選＝交換這位玩家的點數牌與花色牌</small>
+                </span>
+              </label>
+            ))}
+            <label className="competition-correction__reason">
+              <span>更正原因（必填，會留存紀錄）</span>
+              <input
+                data-correction-reason
+                value={correction.reason}
+                disabled={busy}
+                maxLength={200}
+                onChange={(event) =>
+                  setCorrection((current) =>
+                    current ? { ...current, reason: event.target.value } : current,
+                  )
+                }
+                placeholder="例如：點數與花色用途記錄顛倒"
+              />
+            </label>
+          </div>
+        ) : null}
+      </ConfirmDialog>
     </section>
   );
 }
@@ -418,6 +549,13 @@ function FocusStatusBar({
       .join('：');
     remaining =
       onlineRound?.deckRemaining ?? Math.max(0, 52 - new Set(match.usedCards ?? []).size);
+  } else if (competition.status === 'FINALIZED' || competition.status === 'AWARDS') {
+    const step = awardRevealStep(competition);
+    title = competition.status === 'AWARDS' ? '頒獎儀式・已確認' : '頒獎儀式';
+    detail =
+      step >= 3
+        ? '前三名已全數揭曉'
+        : `前三名揭曉中・已揭曉 ${step}/3，等待主持人揭曉第 ${3 - step} 名`;
   } else if (competition.status === 'HORSE_DRAW') {
     title = '黑馬抽牌';
     detail = '抽 A～8 定挑戰名次';
@@ -567,9 +705,13 @@ function StartCard({
 function History({
   rounds,
   players,
+  onCorrectRound,
+  correctBusy = false,
 }: {
   rounds: MatchRound[];
   players: [DisplayPlayer, DisplayPlayer];
+  onCorrectRound?: (roundNumber: number) => void;
+  correctBusy?: boolean;
 }) {
   return (
     <section className="competition-history" aria-label="已公開回合紀錄">
@@ -603,6 +745,17 @@ function History({
                     </span>
                   ))}
                 </div>
+                {onCorrectRound ? (
+                  <button
+                    className="button button--ghost competition-correct-button"
+                    data-correct-round={round.roundNumber}
+                    disabled={correctBusy}
+                    onClick={() => onCorrectRound(round.roundNumber)}
+                    type="button"
+                  >
+                    更正此回合（主持人）
+                  </button>
+                ) : null}
               </div>
             </article>
           ))}
@@ -619,12 +772,24 @@ function FinalRanking({
   rows,
   horseId,
   animate,
+  host,
+  busy,
+  expanded,
+  onToggleExpanded,
+  onReveal,
 }: {
   competition: Competition;
   rows: { id: ParticipantId; rank: number; player: DisplayPlayer }[];
   horseId: ParticipantId;
   animate: boolean;
+  host: boolean;
+  busy: boolean;
+  expanded: boolean;
+  onToggleExpanded: () => void;
+  onReveal: (step: 1 | 2 | 3) => void;
 }) {
+  const step = awardRevealStep(competition);
+  const revealed = (rank: number) => expanded || isAwardRankRevealed(step, rank);
   return (
     <section
       className={`competition-stage competition-stage--final${animate ? ' competition-stage--final-animate' : ''}`}
@@ -635,11 +800,50 @@ function FinalRanking({
             <Medal size={13} /> FINAL RANKING
           </p>
           <h3>九人最終排名</h3>
-          <p>九人名次已確認，黑馬挑戰結果已納入排名。</p>
+          <p>
+            {step >= 3
+              ? '九人名次已確認，黑馬挑戰結果已納入排名。'
+              : '第 4～9 名已公布；前三名由主持人依第 3 名、第 2 名、第 1 名逐段揭曉。'}
+          </p>
         </div>
         <Trophy size={28} />
       </div>
-      <WinnersPodium competition={competition} />
+      <div className="competition-award-reveal" data-award-reveal-step={step}>
+        {step < 3 ? (
+          host ? (
+            <button
+              className="button button--primary"
+              data-award-reveal-next={step + 1}
+              disabled={busy}
+              onClick={() => onReveal((step + 1) as 1 | 2 | 3)}
+              type="button"
+            >
+              {busy ? '揭曉中…' : `揭曉第 ${3 - step} 名`}
+            </button>
+          ) : (
+            <span className="competition-note" data-award-reveal-waiting>
+              <Clock3 size={14} /> 等待主持人揭曉第 {3 - step} 名
+            </span>
+          )
+        ) : (
+          <span className="competition-note" data-award-reveal-complete>
+            <Check size={14} /> 前三名已全數揭曉
+          </span>
+        )}
+        <button
+          className="button button--ghost"
+          data-award-expand-all
+          aria-expanded={expanded}
+          onClick={onToggleExpanded}
+          type="button"
+        >
+          {expanded ? '收合完整名單' : '展開查看完整九名與獎項'}
+        </button>
+      </div>
+      <WinnersPodium
+        competition={competition}
+        revealed={[revealed(1), revealed(2), revealed(3)]}
+      />
       <div className="competition-final-ranking" data-final-ranking>
         {Array.from({ length: 9 }, (_, index) => rows[index] ?? null).map((row, index) => (
           <article
@@ -648,7 +852,12 @@ function FinalRanking({
             key={row?.id ?? `final-empty-${index}`}
           >
             <span className="competition-final-rank-number">{index + 1}</span>
-            {row ? (
+            {row && !revealed(index + 1) ? (
+              <span className="competition-rank-person" data-final-rank-masked>
+                <b>？？？</b>
+                <small>等待主持人揭曉第 {index + 1} 名</small>
+              </span>
+            ) : row ? (
               <>
                 <span
                   className="competition-rank-avatar"
@@ -683,6 +892,7 @@ function FinalizeCard({
   buttonLabel,
   waitingText,
   onFinalize,
+  nextTargetNotice,
 }: {
   host: boolean;
   busy: boolean;
@@ -692,8 +902,28 @@ function FinalizeCard({
   waitingText: string;
   /** Omitted while the result-acknowledgement bar owns the advance action. */
   onFinalize?: () => void;
+  /** Set only for the participant the climbing horse challenges next. */
+  nextTargetNotice?: { rank: number; horseName: string };
 }) {
   return (
+    <>
+      {nextTargetNotice ? (
+        <div
+          className="competition-horse-next-target"
+          data-horse-next-target-notice
+          role="alert"
+        >
+          <LockKeyhole size={21} aria-hidden="true" />
+          <span>
+            <strong>
+              你被黑馬指名挑戰第 {nextTargetNotice.rank} 名，請準備參戰！
+            </strong>
+            <small>
+              黑馬 {nextTargetNotice.horseName} <b>VS</b> 你・主持人開始下一場後立即對決
+            </small>
+          </span>
+        </div>
+      ) : null}
     <div className="competition-finalize-card" data-horse-advance-card>
       <div>
         <ClipboardCheck size={19} />
@@ -718,6 +948,7 @@ function FinalizeCard({
         </span>
       )}
     </div>
+    </>
   );
 }
 function AwardsStage({
@@ -726,6 +957,7 @@ function AwardsStage({
   host,
   busy,
   confirmed,
+  expanded,
   onConfirm,
 }: {
   competition: Competition;
@@ -733,19 +965,23 @@ function AwardsStage({
   host: boolean;
   busy: boolean;
   confirmed: boolean;
+  expanded: boolean;
   onConfirm: () => void;
 }) {
+  const revealStep = awardRevealStep(competition);
   const awards = AWARD_DEFAULTS.map((fallback) => {
     const supplied = competition.awards?.find((award) => award.rank === fallback.rank);
     const winner = supplied
       ? PARTICIPANTS.find((participant) => participant.id === supplied.participantId)?.name
       : rows.find((row) => row.rank === fallback.rank)?.player.name;
+    const masked = !expanded && !isAwardRankRevealed(revealStep, fallback.rank);
     return {
       ...fallback,
       name: supplied?.name ?? fallback.name,
       amount: supplied ? supplied.amount : fallback.amount,
       description: supplied?.description ?? fallback.description,
-      winner,
+      winner: masked ? undefined : winner,
+      masked,
     };
   });
   return (
@@ -765,6 +1001,7 @@ function AwardsStage({
           <article
             className={`competition-award-card${award.rank <= 2 ? ' is-special' : ''}`}
             data-award-rank={award.rank}
+            data-award-masked={award.masked || undefined}
             key={award.rank}
           >
             <span className="competition-award-rank">第 {award.rank} 名</span>
@@ -777,6 +1014,8 @@ function AwardsStage({
                   <span>{award.winner}</span>
                   <Check size={14} />
                 </>
+              ) : award.masked ? (
+                <span>？？？・等待主持人揭曉</span>
               ) : (
                 <span>等待最終得主</span>
               )}
@@ -787,16 +1026,19 @@ function AwardsStage({
       {host && !confirmed ? (
         <div className="competition-awards-confirm">
           <p>
-            <ShieldCheck size={16} /> 請主持人核對九位姓名與獎項後確認頒獎結果。
+            <ShieldCheck size={16} />{' '}
+            {revealStep < 3
+              ? '請先逐段揭曉前三名，再核對九位姓名與獎項確認頒獎結果。'
+              : '請主持人核對九位姓名與獎項後確認頒獎結果。'}
           </p>
           <button
             className="button button--primary"
             data-confirm-awards
-            disabled={busy}
+            disabled={busy || revealStep < 3}
             onClick={onConfirm}
             type="button"
           >
-            {busy ? '確認中…' : '確認頒獎結果'}
+            {busy ? '確認中…' : revealStep < 3 ? '揭曉完成後才能確認頒獎' : '確認頒獎結果'}
           </button>
         </div>
       ) : (
@@ -846,9 +1088,13 @@ function RulesCard({ tiebreak = false }: { tiebreak?: boolean }) {
 function CompletedMatches({
   competition,
   currentId,
+  onCorrectRound,
+  correctBusy = false,
 }: {
   competition: Competition;
   currentId?: string;
+  onCorrectRound?: (matchId: string, roundNumber: number) => void;
+  correctBusy?: boolean;
 }) {
   const completed = Object.values(competition.matches).filter(
     (match) => match.status === 'COMPLETED' && match.id !== currentId,
@@ -900,6 +1146,18 @@ function CompletedMatches({
                     R{round.roundNumber}・{cardText(round.cards[0][0])}/
                     {cardText(round.cards[0][1])}・{cardText(round.cards[1][0])}/
                     {cardText(round.cards[1][1])}
+                    {onCorrectRound && canCorrectMatch(competition, match.id) ? (
+                      <button
+                        className="button button--ghost competition-correct-button"
+                        data-correct-round={round.roundNumber}
+                        data-correct-match={match.id}
+                        disabled={correctBusy}
+                        onClick={() => onCorrectRound(match.id, round.roundNumber)}
+                        type="button"
+                      >
+                        更正此回合
+                      </button>
+                    ) : null}
                   </span>
                 ))}
               </div>

@@ -1467,10 +1467,12 @@ class AnnualFestivalService {
     if (!Number.isInteger(body.expectedVersion) || (body.expectedVersion as number) < 0)
       throw new ApiError('BAD_REQUEST', '請提供競賽版本。', 400);
     const command = parseCompetitionCommand(body.command);
-    // Manual card submission/correction is intentionally no longer an online
-    // authority.  The only score-producing operation is the second private
-    // choice, which calls the shared reducer inside confirmChoice.
-    if (command.type === 'submit-round' || command.type === 'correct-round')
+    // Manual card submission is intentionally not an online authority.  The
+    // only score-producing operation is the second private choice, which
+    // calls the shared reducer inside confirmChoice.  A host correction is
+    // allowed only through applyHostCommand, which restricts it to swapping
+    // the point/suit roles of the cards actually dealt in that round.
+    if (command.type === 'submit-round')
       throw new ApiError('BAD_REQUEST', '線上牌局必須由雙方完成選牌，不能直接提交牌面。', 400);
     const event = (await this.eventRead()).value;
     this.assertDrawAndRound(event, drawId, body.expectedRound);

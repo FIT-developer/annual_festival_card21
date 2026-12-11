@@ -506,6 +506,10 @@ describe('ties, horse challenge, final ranking, and prizes', () => {
       'jasmine',
       'r2',
     ]);
+    // Award ceremony: top three reveal 3rd -> 2nd -> 1st before confirming.
+    expect(competition.awardRevealStep).toBe(0);
+    for (const step of [1, 2, 3] as const)
+      competition = command(competition, { type: 'award-reveal', step });
     competition = command(competition, { type: 'awards' });
     expect(competition.awards).toHaveLength(9);
     expect(competition.awards?.map((award) => award.amount)).toEqual([

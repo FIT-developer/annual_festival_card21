@@ -55,6 +55,11 @@ test.describe('demo fresh event sessions', () => {
     test.setTimeout(120_000);
 
     const fixture = podiumFixture('e2e-new-session-awards');
+    for (const step of [1, 2, 3] as const)
+      fixture.online.competition = applyCompetitionCommand(fixture.online.competition, {
+        type: 'award-reveal',
+        step,
+      });
     fixture.online.competition = applyCompetitionCommand(fixture.online.competition, {
       type: 'awards',
     });

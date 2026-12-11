@@ -13,6 +13,8 @@ import {
   acknowledgeResult,
   card,
   revealAndStartHorse,
+  confirmCompleteHand,
+  revealTopThree,
 } from './online-fixtures';
 
 test.describe('online card edge flows', () => {
@@ -70,8 +72,8 @@ test.describe('online card edge flows', () => {
         target.locator('[data-point-card="0"]').click(),
       ]);
       await Promise.all([
-        horse.locator('[data-complete-hand]').click(),
-        target.locator('[data-complete-hand]').click(),
+        confirmCompleteHand(horse),
+        confirmCompleteHand(target),
       ]);
       await expect(host.locator('.competition-finalize-card')).toContainText('黑馬將排第 5 名');
       await acknowledgeResult(horse);
@@ -84,6 +86,7 @@ test.describe('online card edge flows', () => {
         .poll(async () => (await readCompetition(host, drawId)).finalRanking)
         .toEqual(expected);
       await expect(host.locator('[data-final-rank="5"]')).toContainText('Winnie');
+      await revealTopThree(host);
       await host.locator('[data-confirm-awards]').click();
       await expect.poll(async () => (await readCompetition(host, drawId)).status).toBe('AWARDS');
       const result = await readCompetition(host, drawId);
@@ -218,8 +221,8 @@ test.describe('online card edge flows', () => {
         target.locator('[data-point-card="1"]').click(),
       ]);
       await Promise.all([
-        horse.locator('[data-complete-hand]').click(),
-        target.locator('[data-complete-hand]').click(),
+        confirmCompleteHand(horse),
+        confirmCompleteHand(target),
       ]);
 
       await expect
@@ -235,6 +238,7 @@ test.describe('online card edge flows', () => {
       await expect(host.locator('[data-final-ranking]')).toBeVisible();
       await expect(host.locator('[data-final-rank]')).toHaveCount(9);
       await expect(host.locator('[data-confirm-awards]')).toBeVisible();
+      await revealTopThree(host);
       await host.locator('[data-confirm-awards]').click();
       await expect.poll(async () => (await readCompetition(host, drawId)).status).toBe('AWARDS');
       await expect(host.locator('[data-award-rank]')).toHaveCount(9);

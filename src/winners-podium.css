@@ -297,3 +297,6 @@
     transform: none;
   }
 }
+
+.podium-card[data-podium-masked] { filter: saturate(.45); }
+.podium-card[data-podium-masked] h4 { letter-spacing: .18em; }

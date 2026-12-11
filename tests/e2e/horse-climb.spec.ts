@@ -11,6 +11,7 @@ import {
   readCompetition,
   readOnline,
   revealAndStartHorse,
+  revealTopThree,
   waitForDealFinished,
 } from './online-fixtures';
 
@@ -142,6 +143,9 @@ test.describe('black-horse forced climb (demo)', () => {
       const final = await readCompetition(host, drawId);
       expect(final.finalRanking?.indexOf('winnie')).toBe(2);
       expect(final.finalRanking).toHaveLength(9);
+      // Ceremony masks the top three until the host reveals them in order.
+      await expect(host.locator('[data-final-rank="3"]')).toContainText('？？？');
+      await revealTopThree(host);
       await expect(host.locator('[data-final-rank="3"]')).toContainText('Winnie');
     } finally {
       await context.close();

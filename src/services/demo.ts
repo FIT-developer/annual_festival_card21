@@ -177,8 +177,18 @@ export class DemoGameClient implements GameClient {
   async logout() { this.session = null; sessionStorage.removeItem(SESSION_KEY); }
 
   watchEvent(onSnapshot: (event: EventSnapshot) => void) {
-    this.listeners.add(onSnapshot); this.deliver();
-    return () => { this.listeners.delete(onSnapshot); if (!this.listeners.size) clearTimeout(this.timer); };
+    this.listeners.add(onSnapshot);
+    // Demo-only test hook: ?demo-event-delay-ms=12000 holds the first event
+    // snapshot back so the signed-in syncing screen can be exercised.
+    const delay = Number(new URLSearchParams(window.location.search).get('demo-event-delay-ms'));
+    let delayTimer: ReturnType<typeof setTimeout> | undefined;
+    if (Number.isFinite(delay) && delay > 0) delayTimer = setTimeout(() => this.deliver(), delay);
+    else this.deliver();
+    return () => {
+      this.listeners.delete(onSnapshot);
+      if (delayTimer) clearTimeout(delayTimer);
+      if (!this.listeners.size) clearTimeout(this.timer);
+    };
   }
 
   watchCompetition(drawId: string, onSnapshot: (competition: Competition | null) => void, onError?: (error: Error) => void) {

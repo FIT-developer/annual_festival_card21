@@ -1030,3 +1030,7 @@
   .group-tiebreak-public-round { padding: 11px; }
   .group-tiebreak-confirm .button { min-height: 52px; }
 }
+
+/* Revealed public cards lead the action area and clear the sticky bar. */
+.group-tiebreak-reveal-first { scroll-margin-top: calc(64px + env(safe-area-inset-top, 0px)); }
+.group-tiebreak-complete-row [data-group-complete-armed] { background: #b3261e; border-color: #8c1d18; }

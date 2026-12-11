@@ -6,7 +6,7 @@ import {
   type ParticipantId,
   type Session,
 } from '../../shared/domain';
-import { competitionKey, EVENT_KEY, SESSION_KEY } from './online-fixtures';
+import { competitionKey, EVENT_KEY, SESSION_KEY, confirmCompleteHand } from './online-fixtures';
 
 const PARTICIPANT_NAMES = PARTICIPANTS.map((participant) => participant.name);
 const participantIds = PARTICIPANTS.map((participant) => participant.id);
@@ -221,8 +221,7 @@ test.describe('ten-window online card flow', () => {
       );
       await Promise.all(
         bearPages.map(async (page) => {
-          await expect(page.locator('[data-complete-hand]')).toBeEnabled();
-          await page.locator('[data-complete-hand]').click();
+          await confirmCompleteHand(page);
         }),
       );
 

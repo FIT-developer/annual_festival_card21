@@ -1718,3 +1718,23 @@
   .focus-status-bar__deck + .focus-status-bar__rules { margin-left: 0; }
   .focus-status-bar__rules:focus-visible { outline: 3px solid rgba(0, 114, 130, 0.35); outline-offset: 2px; }
 }
+
+/* Host correction dialog + entry buttons */
+.competition-correct-button { margin-left: 8px; min-height: 34px; padding: 5px 10px; font-size: 13px; }
+.competition-correction { display: grid; gap: 12px; margin-top: 14px; text-align: left; }
+.competition-correction__row { display: flex; gap: 10px; align-items: flex-start; border: 1px solid var(--line, #ead9c2); border-radius: 12px; padding: 11px 12px; cursor: pointer; }
+.competition-correction__row input { margin-top: 3px; width: 18px; height: 18px; flex: 0 0 auto; }
+.competition-correction__row small { display: block; margin-top: 3px; color: var(--muted, #8a7364); }
+.competition-correction__reason { display: grid; gap: 6px; font-weight: 700; }
+.competition-correction__reason input { min-height: 44px; border: 1px solid var(--line, #ead9c2); border-radius: 10px; padding: 8px 11px; font: inherit; }
+
+/* Black-horse next-target exclusive notice (mirrors the first-draw alert) */
+.competition-horse-next-target { display: flex; gap: 10px; align-items: flex-start; border: 2px solid #c79844; border-radius: 14px; padding: 13px 15px; margin-bottom: 14px; background: #fff2c9; color: #6a461b; box-shadow: 0 8px 18px rgba(139, 90, 36, .16); }
+.competition-horse-next-target > svg { flex: 0 0 auto; margin-top: 2px; color: #9a670f; }
+.competition-horse-next-target strong, .competition-horse-next-target small { display: block; }
+.competition-horse-next-target strong { font-size: 16px; line-height: 1.5; }
+.competition-horse-next-target small { margin-top: 3px; color: #855f2d; font-size: 13px; }
+
+/* Award ceremony reveal controls */
+.competition-award-reveal { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 14px 0; }
+.competition-award-reveal .button { min-height: 46px; }

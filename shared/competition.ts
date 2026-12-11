@@ -240,8 +240,10 @@ export interface CorrectionAudit {
 }
 
 export interface ActionAudit {
-  type: 'ranking-confirmed' | 'horse-draw' | 'horse-climb' | 'finalized' | 'awards';
+  type: 'ranking-confirmed' | 'horse-draw' | 'horse-climb' | 'finalized' | 'awards' | 'award-reveal';
   at: number;
+  /** Award ceremony reveal step after this action (1=3rd, 2=2nd, 3=1st). */
+  step?: number;
   order?: ParticipantId[];
   rank?: number;
   targetId?: ParticipantId;
@@ -294,6 +296,12 @@ export interface Competition {
   horseDrawState?: HorseDrawState;
   finalRanking: ParticipantId[] | null;
   awards?: Award[];
+  /**
+   * Host-controlled award ceremony reveal: 0 = top three still masked,
+   * 1 = 3rd revealed, 2 = 2nd revealed, 3 = 1st revealed (complete).
+   * Absent on legacy records, which are treated as fully revealed.
+   */
+  awardRevealStep?: number;
   audit: CompetitionAudit[];
   onlineRound?: OnlineRoundSummary | null;
   groupTiebreaks?: Record<string, GroupTiebreak>;
@@ -347,6 +355,11 @@ export interface FinalizeCommand {
 export interface AwardsCommand {
   type: 'awards';
 }
+export interface AwardRevealCommand {
+  type: 'award-reveal';
+  /** Next ceremony step: 1 reveals 3rd, 2 reveals 2nd, 3 reveals 1st. */
+  step: 1 | 2 | 3;
+}
 
 export type CompetitionCommand =
   | StartNextCommand
@@ -358,7 +371,8 @@ export type CompetitionCommand =
   | ConfirmRankingCommand
   | HorseDrawCommand
   | FinalizeCommand
-  | AwardsCommand;
+  | AwardsCommand
+  | AwardRevealCommand;
 
 export type CompetitionErrorCode =
   | 'INVALID_COMMAND'
@@ -1182,6 +1196,29 @@ function assertCorrectionTarget(
   return round;
 }
 
+/**
+ * Whether the host may still correct a round of this match. Mirrors
+ * assertCorrectionTarget: only the latest match, and only before any
+ * downstream ranking / horse / finalized state depends on its result
+ * (the latest horse battle itself may be corrected while it is live).
+ */
+export function canCorrectMatch(competition: Competition, matchId: string): boolean {
+  const match = competition.matches[matchId];
+  if (!match || !Object.keys(match.rounds).length) return false;
+  const isHorseCorrection =
+    match.type === 'horse' && competition.status === 'HORSE_BATTLE' && !!competition.horseChallenge;
+  if (
+    competition.finalRanking ||
+    competition.status === 'FINALIZED' ||
+    competition.status === 'AWARDS' ||
+    (!isHorseCorrection && (competition.ranking || competition.horseChallenge))
+  )
+    return false;
+  if (latestMatchId(competition) !== match.id) return false;
+  if (competition.activeMatchId && competition.activeMatchId !== match.id) return false;
+  return true;
+}
+
 function recalculateMatch(
   match: Match,
   replacementRound: number,
@@ -1846,6 +1883,7 @@ function applyFinalize(
   if (new Set(finalRanking).size !== 9)
     fail('FINAL_RANKING_INVALID', '最終排名必須包含九位不同參賽者。');
   competition.finalRanking = finalRanking;
+  competition.awardRevealStep = 0;
   competition.audit.push({ type: 'finalized', at, finalRanking: [...finalRanking] });
   competition.status = 'FINALIZED';
   return bump(competition);
@@ -1863,6 +1901,34 @@ const AWARD_SPECS: Omit<Award, 'participantId'>[] = [
   { rank: 9, name: '現金獎', amount: 6000, description: 'NT$6,000' },
 ];
 
+/** Ceremony reveal step; legacy finalized records count as fully revealed. */
+export function awardRevealStep(competition: Competition): number {
+  const step = competition.awardRevealStep;
+  if (typeof step === 'number' && Number.isInteger(step)) return Math.min(3, Math.max(0, step));
+  return competition.finalRanking ? 3 : 0;
+}
+
+/** Whether a final rank is publicly revealed at the given ceremony step. */
+export function isAwardRankRevealed(step: number, rank: number): boolean {
+  if (rank > 3) return true;
+  return step >= 4 - rank;
+}
+
+function applyAwardReveal(
+  competition: Competition,
+  command: AwardRevealCommand,
+  at: number,
+): Competition {
+  if (competition.status !== 'FINALIZED' || !competition.finalRanking)
+    fail('INVALID_STATE', '尚未進入最終排名，不能揭曉前三名。');
+  const current = awardRevealStep(competition);
+  if (command.step !== current + 1)
+    fail('INVALID_STATE', '前三名必須依第 3 名、第 2 名、第 1 名的順序逐段揭曉。');
+  competition.awardRevealStep = command.step;
+  competition.audit.push({ type: 'award-reveal', at, step: command.step });
+  return bump(competition);
+}
+
 function applyAwards(competition: Competition, at: number): Competition {
   if (
     competition.status !== 'FINALIZED' ||
@@ -1871,6 +1937,9 @@ function applyAwards(competition: Competition, at: number): Competition {
   )
     fail('INVALID_STATE', '尚未完成九人最終排名，不能配發獎項。');
   if (competition.awards) fail('AWARDS_ALREADY_ISSUED', '獎項已經配發。');
+  if (awardRevealStep(competition) < 3)
+    fail('INVALID_STATE', '請先逐段揭曉前三名，再確認頒獎結果。');
+  competition.awardRevealStep = 3;
   competition.awards = AWARD_SPECS.map((spec, index) => ({
     ...spec,
     participantId: competition.finalRanking![index],
@@ -1891,7 +1960,8 @@ function isCommandType(value: unknown): value is CompetitionCommand['type'] {
     value === 'confirm-ranking' ||
     value === 'horse-draw' ||
     value === 'finalize' ||
-    value === 'awards'
+    value === 'awards' ||
+    value === 'award-reveal'
   );
 }
 
@@ -1919,6 +1989,10 @@ export function parseCompetitionCommand(value: unknown): CompetitionCommand {
       } as CompetitionCommand;
     case 'awards':
       return { type: command.type } as CompetitionCommand;
+    case 'award-reveal':
+      if (command.step !== 1 && command.step !== 2 && command.step !== 3)
+        fail('INVALID_COMMAND', '揭曉步驟必須是 1、2 或 3。');
+      return { type: 'award-reveal', step: command.step };
     case 'submit-round':
       if (
         !validMatchId(command.matchId) ||
@@ -2545,7 +2619,8 @@ function isActionAudit(value: unknown): value is ActionAudit {
       value.type === 'horse-draw' ||
       value.type === 'horse-climb' ||
       value.type === 'finalized' ||
-      value.type === 'awards') &&
+      value.type === 'awards' ||
+      value.type === 'award-reveal') &&
     Number.isFinite(Number(value.at))
   );
 }
@@ -2658,6 +2733,11 @@ export function normalizeCompetition(raw: unknown): Competition | null {
         ? raw.finalRanking.filter(participant)
         : null,
     ...(awards && awards.length ? { awards } : {}),
+    ...(Number.isInteger(raw.awardRevealStep) &&
+    Number(raw.awardRevealStep) >= 0 &&
+    Number(raw.awardRevealStep) <= 3
+      ? { awardRevealStep: Number(raw.awardRevealStep) }
+      : {}),
     groupTiebreaks,
     activeTiebreakId,
     audit: Array.isArray(raw.audit)
@@ -2748,6 +2828,9 @@ export function applyCompetitionCommand(
       break;
     case 'awards':
       result = applyAwards(competition, at);
+      break;
+    case 'award-reveal':
+      result = applyAwardReveal(competition, command, at);
       break;
   }
   if (result.version !== beforeVersion) result.updatedAt = at;

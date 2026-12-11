@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { openFixture } from './online-fixtures';
+import { openFixture, revealTopThree } from './online-fixtures';
 import { podiumFixture } from './group-tiebreak-fixtures';
 
 const TOP = [
@@ -9,6 +9,9 @@ const TOP = [
 ] as const;
 
 async function expectPodiumContent(page: Parameters<typeof openFixture>[0]) {
+  // Ceremony: top three start masked; the host reveals 3rd -> 2nd -> 1st.
+  await expect(page.locator('[data-podium-masked]')).toHaveCount(3);
+  await revealTopThree(page);
   await expect(page.locator('[data-winners-podium]')).toBeVisible();
   await expect(page.locator('[data-podium-rank="1"]')).toHaveCount(1);
   await expect(page.locator('[data-podium-rank="2"]')).toHaveCount(1);

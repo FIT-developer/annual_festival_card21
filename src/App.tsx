@@ -16,6 +16,7 @@ import { Landing } from './components/Landing';
 import { LoadingScreen } from './components/LoadingScreen';
 import { getProgress, TableScene } from './components/TableScene';
 import { isCompetitionFocusStatus } from './components/focus-mode';
+import { resolveAppScreen, syncTimedOut } from './components/sync-state';
 
 const demoRequested = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('demo') === '1';
 
@@ -57,6 +58,7 @@ export default function App() {
   const [authError, setAuthError] = useState('');
   const [actionBusy, setActionBusy] = useState(false);
   const [confirmResetRound, setConfirmResetRound] = useState<number | null>(null);
+  const [subscriptionNonce, setSubscriptionNonce] = useState(0);
   const [appError, setAppError] = useState('');
 
   useEffect(() => {
@@ -89,7 +91,7 @@ export default function App() {
       setAppError(friendlyError(error, '目前無法連上圓桌。'));
     }
     return () => unsubscribe();
-  }, [client, session?.participantId, session?.role]);
+  }, [client, session?.participantId, session?.role, subscriptionNonce]);
 
   useEffect(() => {
     if (confirmResetRound !== null && event && event.round !== confirmResetRound) {
@@ -230,11 +232,23 @@ export default function App() {
     }
   }, [client, session?.role]);
 
-  if (booting) return <LoadingScreen />;
+  const screen = resolveAppScreen({ booting, session, event });
+  if (screen === 'loading') return <LoadingScreen />;
 
   return (
     <div className={`app-root${session ? ' app-root--game' : ' app-root--landing'}`}>
-      {session && event ? (
+      {screen === 'syncing' && session ? (
+        <SyncingScreen
+          session={session}
+          appError={appError}
+          onRetry={() => {
+            setAppError('');
+            setSubscriptionNonce((value) => value + 1);
+          }}
+          onLogout={handleLogout}
+          busy={actionBusy}
+        />
+      ) : session && event ? (
         <GameShell
           key={event.round}
           actionBusy={actionBusy}
@@ -284,6 +298,73 @@ export default function App() {
   );
 }
 
+function SyncingScreen({
+  session,
+  appError,
+  onRetry,
+  onLogout,
+  busy,
+}: {
+  session: Session;
+  appError: string;
+  onRetry: () => void;
+  onLogout: () => void;
+  busy: boolean;
+}) {
+  const [startedAt, setStartedAt] = useState(() => Date.now());
+  const [timedOut, setTimedOut] = useState(false);
+  useEffect(() => {
+    setTimedOut(false);
+    const timer = window.setTimeout(
+      () => setTimedOut(syncTimedOut(startedAt, Date.now())),
+      Math.max(0, startedAt + 10_000 - Date.now()),
+    );
+    return () => window.clearTimeout(timer);
+  }, [startedAt]);
+  return (
+    <main className="syncing-screen" data-syncing-screen role="status" aria-live="polite">
+      <span className="brand-mark__seal">21</span>
+      <h1>已登入為 {session.displayName}，同步中</h1>
+      <p>
+        {session.role === 'host' ? '主持人' : '參賽者'}身分已確認，正在同步圓桌最新狀態，請稍候…
+      </p>
+      {appError ? (
+        <p className="toast toast--inline" role="alert">
+          <WifiOff size={16} /> {appError}
+        </p>
+      ) : null}
+      {timedOut || appError ? (
+        <div className="syncing-screen__actions" data-sync-retry>
+          <p>同步時間比預期久，可以重新訂閱最新狀態，或重新整理頁面。</p>
+          <button
+            className="button button--primary"
+            data-sync-resubscribe
+            disabled={busy}
+            onClick={() => {
+              setStartedAt(Date.now());
+              onRetry();
+            }}
+            type="button"
+          >
+            <RefreshCw size={16} /> 重新訂閱同步
+          </button>
+          <button
+            className="button button--ghost"
+            data-sync-reload
+            onClick={() => window.location.reload()}
+            type="button"
+          >
+            重新整理頁面
+          </button>
+          <button className="button button--ghost" disabled={busy} onClick={onLogout} type="button">
+            <LogOut size={16} /> 登出
+          </button>
+        </div>
+      ) : null}
+    </main>
+  );
+}
+
 interface GameShellProps {
   client: GameClient;
   event: EventSnapshot;
@@ -304,6 +385,12 @@ function GameShell({ client, event, session, actionBusy, appError, onDraw, onSta
   const [view, setView] = useState<'table' | 'competition'>('table');
   const [rulesReviewOpen, setRulesReviewOpen] = useState(false);
   const [competitionFocus, setCompetitionFocus] = useState(false);
+  const [rulesCardOpen, setRulesCardOpen] = useState(true);
+  useEffect(() => {
+    // Phones start with the how-to card collapsed so check-in / host
+    // controls own the first screen; desktop keeps it open.
+    if (window.matchMedia('(max-width: 820px)').matches) setRulesCardOpen(false);
+  }, []);
   useEffect(() => { if (event.competitionId && !actionBusy) setView('competition'); }, [event.competitionId, actionBusy]);
   const enterCompetition = () => { void onStartCompetition().then(started => { if (started) setView('competition'); }); };
   const phase = visiblePhase(event, now);
@@ -349,8 +436,13 @@ function GameShell({ client, event, session, actionBusy, appError, onDraw, onSta
   }, [client, event.draw?.id, event.draw?.revealAt, event.phase]);
 
   const focusMode = competitionFocus && view === 'competition' && phase === 'REVEALED';
+  const seating = phase === 'WAITING' || phase === 'READY';
   return (
-    <div className={`game-shell${focusMode ? ' game-shell--focus' : ''}`} data-focus-mode={focusMode || undefined}>
+    <div
+      className={`game-shell${focusMode ? ' game-shell--focus' : ''}${seating ? ' game-shell--seating' : ''}`}
+      data-focus-mode={focusMode || undefined}
+      data-seating={seating || undefined}
+    >
       <header className="game-header">
         <div className="game-header__brand">
           <span className="brand-mark__seal brand-mark__seal--small">21</span>
@@ -405,7 +497,11 @@ function GameShell({ client, event, session, actionBusy, appError, onDraw, onSta
             <TableScene event={event} now={now} serverNow={client.serverNow} phase={phase} highlightParticipantId={session.participantId} />
           </div>
           <aside className="game-sidebar">
-            <details className="rules-card panel-card" open>
+            <details
+              className="rules-card panel-card"
+              open={rulesCardOpen}
+              onToggle={(event) => setRulesCardOpen(event.currentTarget.open)}
+            >
               <summary className="rules-card__heading">
                 <RefreshCw size={17} aria-hidden="true" /><h2>今晚怎麼玩</h2>
                 <span className="rules-card__toggle" aria-hidden="true"><span className="rules-card__expand-label">展開</span><span className="rules-card__collapse-label">收合</span><ChevronDown size={18} /></span>

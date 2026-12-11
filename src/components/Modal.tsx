@@ -107,6 +107,10 @@ interface ConfirmDialogProps {
   description: string;
   confirmLabel: string;
   busy?: boolean;
+  /** Extra controls (e.g. correction options) shown above the actions. */
+  children?: ReactNode;
+  /** Confirm stays disabled until the caller says the input is complete. */
+  confirmDisabled?: boolean;
   onCancel: () => void;
   onConfirm: () => void;
 }
@@ -117,6 +121,8 @@ export function ConfirmDialog({
   description,
   confirmLabel,
   busy = false,
+  children,
+  confirmDisabled = false,
   onCancel,
   onConfirm,
 }: ConfirmDialogProps) {
@@ -124,11 +130,12 @@ export function ConfirmDialog({
     <Modal open={open} onClose={onCancel} size="small" title={title} eyebrow="再次確認">
       <div className="confirm-dialog">
         <p>{description}</p>
+        {children}
         <div className="modal__actions">
           <button className="button button--ghost" disabled={busy} onClick={onCancel} type="button">
             先不要
           </button>
-          <button className="button button--danger" disabled={busy} onClick={onConfirm} type="button">
+          <button className="button button--danger" disabled={busy || confirmDisabled} onClick={onConfirm} type="button">
             {busy ? '處理中…' : confirmLabel}
           </button>
         </div>
