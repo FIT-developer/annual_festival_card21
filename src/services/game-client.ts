@@ -13,8 +13,9 @@ export interface GameClient {
     onSnapshot: (competition: Competition | null) => void,
     onError?: (error: Error) => void,
   ): () => void;
-  draw(): Promise<EventSnapshot>;
-  checkIn(): Promise<EventSnapshot>;
+  draw(expectedRound: number): Promise<EventSnapshot>;
+  checkIn(expectedRound: number): Promise<EventSnapshot>;
+  acknowledgeRules(expectedRound: number): Promise<EventSnapshot>;
   /** Start a fresh event only for the round the host explicitly confirmed. */
   reset(expectedRound: number): Promise<EventSnapshot>;
   startCompetition(event: EventSnapshot): Promise<Competition>;
@@ -25,6 +26,8 @@ export interface GameClient {
   getOwnHand(drawId: string): Promise<OwnHand | null>;
   completeHand(competition: Competition, roundId: string, pointIndex: 0 | 1): Promise<Competition>;
   drawHorseCard(competition: Competition, cardIndex: number, requestId: string): Promise<Competition>;
+  revealHorseCard(competition: Competition): Promise<Competition>;
+  startHorseBattle(competition: Competition): Promise<Competition>;
   serverNow(): number;
 }
 

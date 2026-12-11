@@ -532,7 +532,7 @@ export function OnlineMatch({
 
       {shownError ? <InlineError message={shownError} /> : null}
 
-      <ScoreBoard competition={competition} match={match} />
+      <ScoreBoard competition={competition} match={match} winnerId={publicRound?.pointWinner === 0 || publicRound?.pointWinner === 1 ? match.players[publicRound.pointWinner] : null} />
 
       {match.type === 'horse' ? (
         <div className="oc-mode-banner oc-mode-banner--horse">
@@ -1142,7 +1142,7 @@ export function CardFace({ card, className = '', label, roleLabel }: CardFacePro
   );
 }
 
-function ScoreBoard({ competition, match }: { competition: Competition; match: Match }) {
+function ScoreBoard({ competition, match, winnerId }: { competition: Competition; match: Match; winnerId: ParticipantId | null }) {
   return (
     <div className="oc-scoreboard" aria-label="雙方累積積分">
       {match.players.map((id, index) => {
@@ -1150,7 +1150,8 @@ function ScoreBoard({ competition, match }: { competition: Competition; match: M
         const group = competition.assignments[id];
         return (
           <article
-            className={`oc-score-card oc-score-card--${index === 0 ? 'first' : 'second'}`}
+            className={`oc-score-card oc-score-card--${index === 0 ? 'first' : 'second'}${id === winnerId ? ' is-round-winner' : ''}`}
+            data-round-winner={id === winnerId ? id : undefined}
             key={id}
           >
             <div className="oc-score-card__person">
@@ -1168,6 +1169,7 @@ function ScoreBoard({ competition, match }: { competition: Competition; match: M
               <span style={{ width: `${Math.min(100, (score / 21) * 100)}%` }} />
             </div>
             <p>{score >= 21 ? '已達 21 分' : `距離 21 分還差 ${Math.max(0, 21 - score)} 分`}</p>
+            {id === winnerId ? <span className="oc-winner-label"><Trophy size={13} aria-hidden="true" /> 本回合勝出</span> : null}
           </article>
         );
       })}
@@ -1205,7 +1207,7 @@ function PublicRound({
       </div>
       <div className="oc-public-players">
         {players.map((id, index) => (
-          <article className="oc-public-player" key={id}>
+          <article className={`oc-public-player${index === round.pointWinner ? ' is-round-winner' : ''}`} data-public-winner={index === round.pointWinner ? id : undefined} key={id}>
             <div className="oc-public-player__name">
               <b>{participantName(id)}</b>
               <span>{index === round.pointWinner ? '點數勝出' : '本回合牌面'}</span>

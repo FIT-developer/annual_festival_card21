@@ -264,3 +264,13 @@ export async function chooseAndComplete(page: Page, index: 0 | 1) {
   await page.locator('[data-complete-hand]').click();
   await expect(page.locator('.oc-success')).toBeVisible();
 }
+
+export async function revealAndStartHorse(horse: Page, host: Page) {
+  const reveal = horse.locator('button[data-horse-action="reveal"]');
+  await expect(reveal).toBeEnabled({ timeout: 10_000 });
+  await reveal.click();
+  await expect(host.locator('[data-horse-result]')).toBeVisible({ timeout: 10_000 });
+  await expect(host.locator('[data-horse-start-battle]')).toBeEnabled();
+  await host.locator('[data-horse-start-battle]').click();
+  await expect(host.locator('[data-match-type="horse"]')).toBeVisible();
+}

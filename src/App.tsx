@@ -2,14 +2,15 @@ import type { Competition, CompetitionCommand } from '../shared/competition';
 import { CompetitionPanel } from './components/CompetitionPanel';
 import './competition.css';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
-import { ChevronDown, LogOut, Radio, RefreshCw, RotateCcw, WifiOff } from 'lucide-react';
+import { BookOpen, ChevronDown, LogOut, Radio, RefreshCw, RotateCcw, WifiOff } from 'lucide-react';
 import type { EventSnapshot, ParticipantId, Phase, Role, Session } from '../shared/domain';
-import { checkedInCount, DRAW_DURATION_MS, visiblePhase } from '../shared/domain';
+import { checkedInCount, DRAW_DURATION_MS, GAME_RULES_VERSION, visiblePhase } from '../shared/domain';
 import { createGameClient, type GameClient } from './services/game-client';
 import { beginOpeningMatch } from './services/begin-competition';
 import { AuthModal } from './components/AuthModal';
 import { ConfirmDialog } from './components/Modal';
 import { GroupCards } from './components/GroupCards';
+import { GameRulesModal } from './components/GameRulesModal';
 import { HostControls } from './components/HostControls';
 import { Landing } from './components/Landing';
 import { LoadingScreen } from './components/LoadingScreen';
@@ -132,17 +133,18 @@ export default function App() {
   }, [client]);
 
   const handleDraw = useCallback(async () => {
+    if (!event) return;
     setActionBusy(true);
     setAppError('');
     try {
-      const nextEvent = await client.draw();
+      const nextEvent = await client.draw(event.round);
       setEvent(nextEvent);
     } catch (error) {
       setAppError(friendlyError(error, '現在還不能啟動分菜，請確認全員都已入席。'));
     } finally {
       setActionBusy(false);
     }
-  }, [client]);
+  }, [client, event?.round]);
 
   const handleStartCompetition = useCallback(async () => {
     if (!event?.draw || session?.role !== 'host') return false;
@@ -180,7 +182,8 @@ export default function App() {
   }, [client, confirmResetRound, event]);
 
   const handleCheckIn = useCallback(async () => {
-    const checkInClient = client as GameClient & { checkIn?: () => Promise<EventSnapshot> };
+    if (!event) return;
+    const checkInClient = client as GameClient & { checkIn?: (expectedRound: number) => Promise<EventSnapshot> };
     if (!checkInClient.checkIn) {
       setAppError('目前版本尚未開放重新入座，請重新登入一次。');
       return;
@@ -188,14 +191,30 @@ export default function App() {
     setActionBusy(true);
     setAppError('');
     try {
-      const nextEvent = await checkInClient.checkIn();
+      const nextEvent = await checkInClient.checkIn(event.round);
       setEvent(nextEvent);
     } catch (error) {
       setAppError(friendlyError(error, '入座沒有完成，請稍後再試。'));
     } finally {
       setActionBusy(false);
     }
-  }, [client]);
+  }, [client, event?.round]);
+
+  const handleAcknowledgeRules = useCallback(async () => {
+    if (!event) throw new Error('活動狀態尚未同步，請稍後再試。');
+    setActionBusy(true);
+    setAppError('');
+    try {
+      const nextEvent = await client.acknowledgeRules(event.round);
+      setEvent(nextEvent);
+    } catch (error) {
+      const message = friendlyError(error, '玩法確認沒有完成，請稍後再試。');
+      setAppError(message);
+      throw new Error(message);
+    } finally {
+      setActionBusy(false);
+    }
+  }, [client, event]);
 
   const handleFillDemoSeats = useCallback(async () => {
     if (client.mode !== 'demo' || session?.role !== 'host' || !client.fillDemoSeats) return;
@@ -222,6 +241,7 @@ export default function App() {
           client={client}
           event={event}
           onCheckIn={handleCheckIn}
+          onAcknowledgeRules={handleAcknowledgeRules}
           onDraw={handleDraw}
           onStartCompetition={handleStartCompetition}
           onFillDemoSeats={client.mode === 'demo' && session.role === 'host' && client.fillDemoSeats ? handleFillDemoSeats : undefined}
@@ -271,15 +291,17 @@ interface GameShellProps {
   appError: string;
   onDraw: () => void;
   onStartCompetition: () => Promise<boolean>;
+  onAcknowledgeRules: () => Promise<void>;
   onFillDemoSeats?: () => void;
   onReset: () => void;
   onLogout: () => void;
   onCheckIn: () => void;
 }
 
-function GameShell({ client, event, session, actionBusy, appError, onDraw, onStartCompetition, onFillDemoSeats, onReset, onLogout, onCheckIn }: GameShellProps) {
+function GameShell({ client, event, session, actionBusy, appError, onDraw, onStartCompetition, onAcknowledgeRules, onFillDemoSeats, onReset, onLogout, onCheckIn }: GameShellProps) {
   const [now, setNow] = useState(() => client.serverNow());
   const [view, setView] = useState<'table' | 'competition'>('table');
+  const [rulesReviewOpen, setRulesReviewOpen] = useState(false);
   useEffect(() => { if (event.competitionId && !actionBusy) setView('competition'); }, [event.competitionId, actionBusy]);
   const enterCompetition = () => { void onStartCompetition().then(started => { if (started) setView('competition'); }); };
   const phase = visiblePhase(event, now);
@@ -287,6 +309,19 @@ function GameShell({ client, event, session, actionBusy, appError, onDraw, onSta
   const progress = getProgress(event, now);
   const count = checkedInCount(event);
   const participantCheckedIn = session.participantId ? Boolean(event.checkedIn?.[session.participantId]) : true;
+  const participantRulesAcknowledged = session.participantId ? Boolean(event.rulesRead?.[session.participantId]) : false;
+  const mandatoryRules = Boolean(
+    session.role === 'participant'
+      && session.participantId
+      && event.rulesVersion === GAME_RULES_VERSION
+      && phase === 'REVEALED'
+      && !participantRulesAcknowledged,
+  );
+  const rulesModalOpen = mandatoryRules || rulesReviewOpen;
+  const acknowledgeRules = async () => {
+    await onAcknowledgeRules();
+    setRulesReviewOpen(false);
+  };
   const viewNavigation = (<nav className="festival-view-nav" aria-label="活動階段">
           <button type="button" aria-pressed={view === 'table'} onClick={() => setView('table')}>圓桌與分組</button>
           <button className="festival-view-nav__competition" type="button" aria-pressed={view === 'competition'} onClick={() => setView('competition')}>決戰 21 點・積分與獎項</button>
@@ -324,6 +359,16 @@ function GameShell({ client, event, session, actionBusy, appError, onDraw, onSta
             {client.mode === 'demo' ? '示範模式・此裝置同步' : '即時同步'}
           </span>
           <span className="round-pill">第 {event.round} 場</span>
+          <button
+            aria-haspopup="dialog"
+            className="game-rules-launcher"
+            data-open-game-rules="true"
+            onClick={() => setRulesReviewOpen(true)}
+            type="button"
+          >
+            <BookOpen size={15} aria-hidden="true" />
+            <span>遊戲玩法</span>
+          </button>
         </div>
         <div className="game-header__account">
           <span className="account-avatar">{session.displayName.slice(0, 1)}</span>
@@ -374,6 +419,14 @@ function GameShell({ client, event, session, actionBusy, appError, onDraw, onSta
           <GroupCards elapsedMs={event.draw ? Math.max(0, now - event.draw.startedAt) : 0} event={event} phase={phase} progress={progress} />
         </div>
       </main>
+      <GameRulesModal
+        acknowledged={participantRulesAcknowledged}
+        busy={actionBusy}
+        mandatory={mandatoryRules}
+        onAcknowledge={mandatoryRules ? acknowledgeRules : undefined}
+        onClose={() => setRulesReviewOpen(false)}
+        open={rulesModalOpen}
+      />
     </div>
   );
 }

@@ -1,6 +1,7 @@
-import { checkedInCount, DRAW_DURATION_MS, DRAW_SLOTS, initialEvent, PARTICIPANTS, visiblePhase, type EventSnapshot, type GroupId, type ParticipantId, type Role, type Session } from '../../shared/domain';
+import { checkedInCount, DRAW_DURATION_MS, DRAW_SLOTS, GAME_RULES_VERSION, initialEvent, PARTICIPANTS, rulesReadCount, visiblePhase, type EventSnapshot, type GroupId, type ParticipantId, type Role, type Session } from '../../shared/domain';
 import { createCompetition, normalizeCompetition, type Competition, type CompetitionCommand } from '../../shared/competition';
 import { applyHostCommand, createOnlineGame, normalizeOnlineGame, projectCompetition, dealRound as dealOnlineRound, confirmChoice, drawHorseCard as drawOnlineHorseCard, getOwnHand as selectOwnHand, type OnlineGame, type OwnHand } from '../../shared/online-game';
+import { revealHorseCard as revealOnlineHorseCard, startHorseBattle as startOnlineHorseBattle, advanceHorseReveal } from '../../shared/online-game';
 import type { GameClient } from './game-client';
 
 const EVENT_KEY = 'festival:demo:event:v1';
@@ -32,6 +33,7 @@ export class DemoGameClient implements GameClient {
   readonly mode = 'demo' as const;
   private listeners = new Set<(event: EventSnapshot) => void>();
   private competitionListeners = new Map<string, Set<(competition: Competition | null) => void>>();
+  private horseRevealTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('festival-demo');
   private timer?: ReturnType<typeof setTimeout>;
   private session: Session | null = null;
@@ -65,6 +67,7 @@ export class DemoGameClient implements GameClient {
   }
 
   private save(event: EventSnapshot) {
+    event.updatedAt = Math.max(Date.now(), event.updatedAt, this.read().updatedAt + 1);
     localStorage.setItem(EVENT_KEY, JSON.stringify(event));
     this.channel?.postMessage({ type: 'event' } satisfies DemoChannelMessage);
     this.deliver();
@@ -118,9 +121,23 @@ export class DemoGameClient implements GameClient {
   }
 
   private deliverCompetition(drawId: string) {
+    clearTimeout(this.horseRevealTimers.get(drawId));
+    this.horseRevealTimers.delete(drawId);
     const listeners = this.competitionListeners.get(drawId);
     if (!listeners?.size) return;
     const competition = this.readCompetition(drawId);
+    if (competition?.horseDrawState?.phase === 'FLIPPING' && competition.horseDrawState.revealAt) {
+      this.horseRevealTimers.set(drawId, setTimeout(() => {
+        void this.withMutationLock(() => {
+          const event = this.read();
+          if (event.draw?.id !== drawId || event.competitionId !== drawId) return;
+          const state = this.readOnline(drawId);
+          if (!state) return;
+          const next = advanceHorseReveal(state, Date.now());
+          if (next.competition.version !== state.competition.version) this.saveOnline(next);
+        }).catch(() => {});
+      }, Math.max(0, competition.horseDrawState.revealAt - Date.now()) + 30));
+    }
     for (const listener of listeners) listener(competition);
   }
 
@@ -147,7 +164,7 @@ export class DemoGameClient implements GameClient {
     if (role === 'participant' && !participant) throw new Error('請先選擇你的姓名。');
     this.session = { role, participantId: role === 'participant' ? participantId : undefined, displayName: role === 'host' ? '主持人' : participant!.name };
     sessionStorage.setItem(SESSION_KEY, JSON.stringify(this.session));
-    if (role === 'participant') await this.checkIn();
+    if (role === 'participant') await this.checkIn(this.read().round);
     return this.session;
   }
 
@@ -175,11 +192,14 @@ export class DemoGameClient implements GameClient {
       const current = this.competitionListeners.get(drawId);
       current?.delete(onSnapshot);
       if (current && current.size === 0) this.competitionListeners.delete(drawId);
+      if (!this.competitionListeners.has(drawId)) {
+        clearTimeout(this.horseRevealTimers.get(drawId));
+        this.horseRevealTimers.delete(drawId);
+      }
     };
   }
 
-  async checkIn() {
-    const expectedRound = this.read().round;
+  async checkIn(expectedRound: number) {
     return this.withMutationLock(() => {
       if (this.session?.role !== 'participant' || !this.session.participantId) throw new Error('請先以參賽者身份登入。');
       const event = this.read();
@@ -206,8 +226,7 @@ export class DemoGameClient implements GameClient {
     });
   }
 
-  async draw() {
-    const expectedRound = this.read().round;
+  async draw(expectedRound: number) {
     return this.withMutationLock(() => {
       this.requireHost();
       const event = this.read();
@@ -224,7 +243,20 @@ export class DemoGameClient implements GameClient {
       const assignments = Object.fromEntries(PARTICIPANTS.map((p, i) => [p.id, slots[i]])) as Record<ParticipantId, GroupId>;
       const startedAt = Date.now() + 1200;
       event.draw = { id: crypto.randomUUID(), assignments, startedAt, revealAt: startedAt + DRAW_DURATION_MS };
-      event.phase = 'DRAWING'; event.updatedAt = Date.now();
+      event.phase = 'DRAWING'; event.rulesVersion = GAME_RULES_VERSION; event.rulesRead = {}; event.updatedAt = Date.now();
+      return this.save(event);
+    });
+  }
+
+  async acknowledgeRules(expectedRound: number) {
+    return this.withMutationLock(() => {
+      if (this.session?.role !== 'participant' || !this.session.participantId) throw new Error('只有參賽者可以確認已閱讀玩法。');
+      const event = this.read();
+      this.assertRound(event, expectedRound);
+      if (!event.draw || Date.now() < event.draw.revealAt || event.rulesVersion !== GAME_RULES_VERSION) throw new Error('分組揭曉後才能確認本場玩法。');
+      if (event.rulesRead?.[this.session.participantId]) return event;
+      event.rulesRead = { ...event.rulesRead, [this.session.participantId]: { readAt: Date.now() } };
+      event.updatedAt = Date.now();
       return this.save(event);
     });
   }
@@ -254,6 +286,7 @@ export class DemoGameClient implements GameClient {
         throw new Error('分組輪次已變更，請重新整理。');
       }
       if (visiblePhase(current, Date.now()) !== 'REVEALED') throw new Error('分菜揭曉後才能開始競賽。');
+      if (current.rulesVersion === GAME_RULES_VERSION && rulesReadCount(current) !== 9) throw new Error(`還有 ${9 - rulesReadCount(current)} 位尚未確認玩法，請等全員準備好。`);
       if (current.competitionId && current.competitionId !== requestedDrawId) throw new Error('競賽已綁定其他分組。');
 
       // Claim the event before creating the separate per-draw record.  A
@@ -324,6 +357,25 @@ export class DemoGameClient implements GameClient {
       if (!published) throw new Error('目前沒有可抽牌的競賽。');
       const current = this.ensureOnline(published);
       return this.saveOnline(drawOnlineHorseCard(current,this.session.participantId,cardIndex,requestId,Date.now()));
+    });
+  }
+
+  async revealHorseCard(competition: Competition): Promise<Competition> {
+    return this.withMutationLock(() => {
+      if (this.session?.role !== 'participant' || !this.session.participantId) throw new Error('只有黑馬本人可以開牌。');
+      this.requireBinding(competition);
+      const published = this.readCompetition(competition.drawId);
+      if (!published) throw new Error('目前沒有可開牌的競賽。');
+      return this.saveOnline(revealOnlineHorseCard(this.ensureOnline(published), this.session.participantId, Date.now()));
+    });
+  }
+
+  async startHorseBattle(competition: Competition): Promise<Competition> {
+    return this.withMutationLock(() => {
+      this.requireHost(); this.requireBinding(competition);
+      const published = this.readCompetition(competition.drawId);
+      if (!published) throw new Error('目前沒有可開始的黑馬挑戰賽。');
+      return this.saveOnline(startOnlineHorseBattle(this.ensureOnline(published), Date.now()));
     });
   }
 

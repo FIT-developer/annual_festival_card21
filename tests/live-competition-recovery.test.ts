@@ -11,9 +11,8 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock('firebase/app', () => ({ initializeApp: () => ({}) }));
 vi.mock('firebase/auth', () => ({
-  browserLocalPersistence: {},
-  getAuth: () => mocks.auth,
-  setPersistence: async () => {},
+  browserSessionPersistence: {},
+  initializeAuth: () => mocks.auth,
   signInWithCustomToken: async () => {},
   signOut: async () => {},
   onAuthStateChanged: (_auth: unknown, callback: typeof mocks.authChanged) => {
@@ -42,6 +41,12 @@ beforeEach(() => {
       clearInterval,
     }),
   );
+  const sessionValues = new Map<string, string>([['festival:live:auth-uid:v1', 'host-main']]);
+  vi.stubGlobal('sessionStorage', {
+    getItem: (key: string) => sessionValues.get(key) ?? null,
+    setItem: (key: string, value: string) => { sessionValues.set(key, value); },
+    removeItem: (key: string) => { sessionValues.delete(key); },
+  });
   for (const key of [
     'VITE_FIREBASE_API_KEY',
     'VITE_FIREBASE_DATABASE_URL',

@@ -194,9 +194,13 @@ export function CompetitionPanel({
         {shownError ? <PanelError message={shownError} /> : null}
       </section>
     );
+  // The reveal shell owns the entire HORSE_DRAW interval. The backend keeps
+  // this status until the host explicitly starts the battle, so a race match
+  // cannot unmount the synchronized card midway through its reveal.
+  const horseBattleStarted = competition.status === 'HORSE_BATTLE';
   const showMatch =
     competition.status === 'PRELIMINARY' ||
-    competition.status === 'HORSE_BATTLE' ||
+    horseBattleStarted ||
     (competition.status === 'TIEBREAK' && match?.status === 'ACTIVE');
   return (
     <section

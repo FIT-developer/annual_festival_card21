@@ -166,10 +166,10 @@ describe('DemoGameClient competition integration', () => {
     expect(local.getItem(COMPETITION_KEY)).toBe(oldPublic);
     expect(local.getItem('festival:demo:online:draw-test:v1')).toBe(oldPrivate);
 
-    const joined = await participant.checkIn();
+    const joined = await participant.checkIn(next.round);
     expect(Object.keys(joined.checkedIn)).toEqual(['jacky']);
     await host.fillDemoSeats();
-    const newDraw = await host.draw();
+    const newDraw = await host.draw(next.round);
     expect(newDraw.round).toBe(2);
     expect(newDraw.draw!.id).not.toBe(event.draw!.id);
     expect(newDraw.competitionId).toBeUndefined();
@@ -187,8 +187,8 @@ describe('DemoGameClient competition integration', () => {
     }) } });
 
     const newEvent = host.reset(event.round);
-    const staleJoin = participant.checkIn();
-    const staleDraw = host.draw();
+    const staleJoin = participant.checkIn(event.round);
+    const staleDraw = host.draw(event.round);
     const staleFill = host.fillDemoSeats();
     const staleResults = Promise.allSettled([staleJoin, staleDraw, staleFill]);
     for (const run of pending) await run();

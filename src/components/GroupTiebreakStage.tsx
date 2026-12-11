@@ -713,11 +713,14 @@ function LiveRound({
 function PublicRound({
   round,
   players,
+  highlightWinner = false,
 }: {
   round: GroupTiebreakRoundView;
   players: ParticipantId[];
+  highlightWinner?: boolean;
 }) {
   const buckets = derivedBuckets(round, players);
+  const winnerId = highlightWinner && buckets[0]?.length === 1 ? buckets[0][0] : null;
   return (
     <article className="group-tiebreak-public-round" data-group-public-round={round.id}>
       <div className="group-tiebreak-public-round__heading">
@@ -731,8 +734,9 @@ function PublicRound({
       </div>
       <div className="group-tiebreak-public-grid">
         {players.map((id) => (
-          <div className="group-tiebreak-public-player" data-group-player={id} key={id}>
+          <div className={`group-tiebreak-public-player${id === winnerId ? ' is-round-winner' : ''}`} data-group-player={id} data-group-round-winner={id === winnerId ? id : undefined} key={id}>
             <PlayerName id={id} />
+            {id === winnerId ? <span className="oc-winner-label"><Trophy size={13} aria-hidden="true" /> 本回合勝出</span> : null}
             <PublicPair id={id} pair={roundCards(round, id)} />
             <div className="group-tiebreak-public-values">
               <span>
@@ -1273,6 +1277,7 @@ export function GroupTiebreakStage({
                     : normalizedPlayers(viewed)
               }
               round={publicRound}
+              highlightWinner={!roundSelecting && (onlineRound?.phase === 'REVEALED' || viewed.status === 'COMPLETED')}
             />
           ) : null}
           <History tiebreak={viewed} excludeId={publicRound?.id} />

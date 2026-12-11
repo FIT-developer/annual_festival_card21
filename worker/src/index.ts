@@ -13,6 +13,9 @@ import {
   createOnlineGame,
   dealRound as dealOnlineRound,
   drawHorseCard as drawOnlineHorseCard,
+  revealHorseCard as revealOnlineHorseCard,
+  advanceHorseReveal,
+  startHorseBattle as startOnlineHorseBattle,
   getOwnHand as getOnlineOwnHand,
   normalizeOnlineGame,
   projectCompetition,
@@ -24,6 +27,7 @@ import {
   DRAW_DURATION_MS,
   DRAW_SLOTS,
   EVENT_ID,
+  GAME_RULES_VERSION,
   GROUPS,
   PARTICIPANTS,
   type EventSnapshot,
@@ -32,6 +36,7 @@ import {
   type Role,
   type Session,
   checkedInCount,
+  rulesReadCount,
   initialEvent,
   isParticipantId,
   validateAssignments,
@@ -96,6 +101,7 @@ const PARTICIPANT_ATTEMPTS = 5;
 const HOST_ATTEMPTS = 10;
 const IP_ATTEMPTS = 100;
 const CAS_RETRIES = 6;
+const EVENT_CAS_RETRIES = 12;
 // A simultaneous tiebreak may receive eight independent choices at once.
 const ONLINE_GAME_CAS_RETRIES = 10;
 const MAX_BODY_BYTES = 16 * 1024;
@@ -457,6 +463,13 @@ export function normalizeEvent(value: unknown, now = Date.now()): EventSnapshot 
     }
   }
   const draw = normalizeDraw(raw.draw);
+  const rulesRead: NonNullable<EventSnapshot['rulesRead']> = {};
+  if (raw.rulesRead && typeof raw.rulesRead === 'object') {
+    for (const participant of PARTICIPANTS) {
+      const entry = (raw.rulesRead as Record<string, { readAt?: unknown }>)[participant.id];
+      if (entry && typeof entry.readAt === 'number' && Number.isFinite(entry.readAt)) rulesRead[participant.id] = { readAt: entry.readAt };
+    }
+  }
   const rawPhase = raw.phase;
   let phase: EventSnapshot['phase'] = 'WAITING';
   if (draw && (rawPhase === 'DRAWING' || rawPhase === 'REVEALED')) phase = rawPhase;
@@ -470,6 +483,7 @@ export function normalizeEvent(value: unknown, now = Date.now()): EventSnapshot 
     round: Number.isInteger(raw.round) && (raw.round as number) >= 1 ? raw.round as number : 1,
     checkedIn,
     draw,
+    ...(raw.rulesVersion === GAME_RULES_VERSION ? { rulesVersion: GAME_RULES_VERSION, rulesRead } : {}),
     updatedAt: finiteNumber(raw.updatedAt, now),
     ...(typeof raw.competitionId === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(raw.competitionId) ? { competitionId: raw.competitionId } : {}),
   };
@@ -803,9 +817,11 @@ class AnnualFestivalService {
   }
 
   private async eventCas(mutator: (event: EventSnapshot) => EventSnapshot | Promise<EventSnapshot>): Promise<EventSnapshot> {
-    for (let attempt = 0; attempt < CAS_RETRIES; attempt += 1) {
+    // Nine players may acknowledge or rejoin at the same moment.
+    for (let attempt = 0; attempt < EVENT_CAS_RETRIES; attempt += 1) {
       const current = await this.eventRead();
-      const next = await mutator(current.value);
+      const candidate = await mutator(current.value);
+      const next = candidate === current.value ? candidate : { ...candidate, updatedAt: Math.max(this.serverTime(), candidate.updatedAt, current.value.updatedAt + 1) };
       assertEventSize(next);
       if (await this.rtdb.write(`events/${EVENT_ID}`, next, current.etag)) return next;
     }
@@ -904,7 +920,24 @@ class AnnualFestivalService {
         startedAt,
         revealAt: startedAt + DRAW_DURATION_MS,
       };
-      return { ...current, phase: 'DRAWING', draw, updatedAt: this.serverTime() };
+      return { ...current, phase: 'DRAWING', draw, rulesVersion: GAME_RULES_VERSION, rulesRead: {}, updatedAt: this.serverTime() };
+    });
+    return makeResponse({ event, serverTime: this.serverTime() }, 200, request, this.env);
+  }
+
+  private async acknowledgeRules(request: Request): Promise<Response> {
+    const { session } = await this.authenticate(request);
+    if (session.role !== 'participant' || !session.participantId)
+      throw new ApiError('FORBIDDEN', '只有參賽者可以確認已閱讀玩法。', 403);
+    const body = await readJsonBody(request);
+    if (body.rulesVersion !== GAME_RULES_VERSION)
+      throw new ApiError('BAD_REQUEST', '玩法版本已更新，請重新開啟玩法說明。', 400);
+    const event = await this.eventCas(current => {
+      this.assertEventRound(current, body.expectedRound);
+      if (!current.draw || this.serverTime() < current.draw.revealAt || current.rulesVersion !== GAME_RULES_VERSION)
+        throw new ApiError('NOT_READY', '分組揭曉後才能確認本場玩法。', 409);
+      if (current.rulesRead?.[session.participantId!]) return current;
+      return { ...current, phase: 'REVEALED', rulesRead: { ...current.rulesRead, [session.participantId!]: { readAt: this.serverTime() } }, updatedAt: this.serverTime() };
     });
     return makeResponse({ event, serverTime: this.serverTime() }, 200, request, this.env);
   }
@@ -1147,12 +1180,15 @@ class AnnualFestivalService {
     // A status read is also the repair path for a projection that was not
     // published after a private CAS.  If only a legacy public document exists,
     // migrate it first so future deals/choices have one authority.
-    const game = await this.migrateOrReadOnlineGame(
+    let game = await this.migrateOrReadOnlineGame(
       drawId,
       event,
       event.competitionId === drawId,
     );
     if (!game) return makeResponse({ competition: null, serverTime: this.serverTime() }, 200, request, this.env);
+    if (game.horseDraw?.revealAt && !game.horseDraw.revealedAt && this.serverTime() >= game.horseDraw.revealAt) {
+      game = (await this.mutateOnlineGame(drawId, event, current => advanceHorseReveal(current, this.serverTime()))).game;
+    }
     await this.publishProjectionBestEffort(game);
     return makeResponse({ competition: projectCompetition(game), serverTime: this.serverTime() }, 200, request, this.env);
   }
@@ -1169,6 +1205,8 @@ class AnnualFestivalService {
       this.assertDrawAndRound(current, drawId, expectedRound);
       if (!current.draw || this.serverTime() < current.draw.revealAt)
         throw new ApiError('NOT_READY', '分菜揭曉後才能開始競賽。', 409);
+      if (current.rulesVersion === GAME_RULES_VERSION && rulesReadCount(current) !== PARTICIPANTS.length)
+        throw new ApiError('NOT_READY', `還有 ${PARTICIPANTS.length - rulesReadCount(current)} 位尚未確認玩法，請等全員準備好。`, 409);
       if (current.competitionId && current.competitionId !== drawId)
         throw new ApiError('CONFLICT', '競賽已綁定其他分組。', 409);
       return { ...current, phase: 'REVEALED', competitionId: drawId, updatedAt: this.serverTime() };
@@ -1324,6 +1362,33 @@ class AnnualFestivalService {
     return makeResponse({ competition: projectCompetition(result.game), serverTime: this.serverTime() }, 200, request, this.env);
   }
 
+  private async competitionHorseTransition(request: Request, action: 'reveal' | 'start'): Promise<Response> {
+    const { session } = await this.authenticate(request);
+    if (action === 'reveal' && (session.role !== 'participant' || !session.participantId))
+      throw new ApiError('FORBIDDEN', '只有黑馬本人可以開牌。', 403);
+    if (action === 'start' && session.role !== 'host')
+      throw new ApiError('FORBIDDEN', '只有主持人可以開始黑馬挑戰賽。', 403);
+    const body = await readJsonBody(request);
+    const drawId = body.drawId;
+    if (typeof drawId !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(drawId))
+      throw new ApiError('BAD_REQUEST', '請提供有效的分組識別碼。', 400);
+    const event = (await this.eventRead()).value;
+    this.assertDrawAndRound(event, drawId, body.expectedRound);
+    if (event.competitionId !== drawId)
+      throw new ApiError('NOT_READY', '請先建立本場競賽。', 409);
+    await this.ensureOnlineGame(drawId, event);
+    const result = await this.mutateOnlineGame(drawId, event, game => {
+      if (action === 'reveal') {
+        if (game.competition.horseId !== session.participantId)
+          throw new ApiError('FORBIDDEN', '只有黑馬本人可以開牌。', 403);
+        return revealOnlineHorseCard(game, session.participantId!, this.serverTime());
+      }
+      return startOnlineHorseBattle(game, this.serverTime(), this.deps.randomBytes);
+    });
+    await this.publishProjectionBestEffort(result.game);
+    return makeResponse({ competition: projectCompetition(result.game), serverTime: this.serverTime() }, 200, request, this.env);
+  }
+
   private async competitionCommand(request: Request): Promise<Response> {
     const { session } = await this.authenticate(request);
     if (session.role !== 'host') throw new ApiError('FORBIDDEN', '只有主持人可以操作競賽。', 403);
@@ -1406,6 +1471,7 @@ class AnnualFestivalService {
       if (url.pathname === '/api/event/draw' && request.method === 'POST') return await this.draw(request);
       if (url.pathname === '/api/event/reset' && request.method === 'POST') return await this.reset(request);
       if (url.pathname === '/api/event/new' && request.method === 'POST') return await this.newEvent(request);
+      if (url.pathname === '/api/event/rules' && request.method === 'POST') return await this.acknowledgeRules(request);
       if (url.pathname === '/api/competition/status' && request.method === 'GET') return await this.competition(request, 'status');
       if (url.pathname === '/api/competition/start' && request.method === 'POST') return await this.competition(request, 'start');
       if (url.pathname === '/api/competition/command' && request.method === 'POST') return await this.competitionCommand(request);
@@ -1413,7 +1479,9 @@ class AnnualFestivalService {
       if (url.pathname === '/api/competition/hand' && request.method === 'GET') return await this.competitionHand(request);
       if (url.pathname === '/api/competition/choose' && request.method === 'POST') return await this.competitionChoose(request);
       if (url.pathname === '/api/competition/horse-card' && request.method === 'POST') return await this.competitionHorseCard(request);
-      const knownPath = ['/api/auth/participant', '/api/auth/host', '/api/session', '/api/event/status', '/api/event/check-in', '/api/event/draw', '/api/event/reset', '/api/event/new', '/api/competition/status', '/api/competition/start', '/api/competition/command', '/api/competition/deal', '/api/competition/hand', '/api/competition/choose', '/api/competition/horse-card'].includes(url.pathname);
+      if (url.pathname === '/api/competition/horse-reveal' && request.method === 'POST') return await this.competitionHorseTransition(request, 'reveal');
+      if (url.pathname === '/api/competition/horse-start' && request.method === 'POST') return await this.competitionHorseTransition(request, 'start');
+      const knownPath = ['/api/auth/participant', '/api/auth/host', '/api/session', '/api/event/status', '/api/event/check-in', '/api/event/draw', '/api/event/reset', '/api/event/new', '/api/event/rules', '/api/competition/status', '/api/competition/start', '/api/competition/command', '/api/competition/deal', '/api/competition/hand', '/api/competition/choose', '/api/competition/horse-card', '/api/competition/horse-reveal', '/api/competition/horse-start'].includes(url.pathname);
       if (knownPath) return errorResponse(new ApiError('METHOD_NOT_ALLOWED', '此方法不被支援。', 405), request, this.env);
       return errorResponse(new ApiError('NOT_FOUND', '找不到要求的路徑。', 404), request, this.env);
     } catch (error) {

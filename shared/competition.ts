@@ -156,6 +156,29 @@ export interface HorseChallenge {
   completedAt?: number;
 }
 
+/**
+ * Public state for the online black-horse card presentation.
+ *
+ * `rank` and `targetId` are intentionally optional.  They are omitted while
+ * the owner has only selected a card (`DRAWN`), and become public only after
+ * the owner explicitly starts the reveal (`FLIPPING`).  The online aggregate
+ * owns the private card permutation; this object contains only the small,
+ * synchronized presentation timeline needed by clients.
+ */
+export type HorseDrawPhase = 'DRAWN' | 'FLIPPING' | 'REVEALED';
+
+export interface HorseDrawState {
+  phase: HorseDrawPhase;
+  cardIndex: number;
+  selectedAt: number;
+  revealStartedAt?: number;
+  revealAt?: number;
+  revealedAt?: number;
+  rank?: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
+  targetId?: ParticipantId;
+  battleStartedAt?: number;
+}
+
 export interface Award {
   rank: number;
   name: string;
@@ -225,6 +248,8 @@ export interface Competition {
   preliminaryOrder: GroupId[];
   ranking: ParticipantId[] | null;
   horseChallenge: HorseChallenge | null;
+  /** Public, synchronized black-horse presentation state, when a draw exists. */
+  horseDrawState?: HorseDrawState;
   finalRanking: ParticipantId[] | null;
   awards?: Award[];
   audit: CompetitionAudit[];
@@ -1928,6 +1953,66 @@ function normalizeHorseChallenge(raw: Record<string, unknown>): HorseChallenge |
   };
 }
 
+function normalizeHorseDrawState(raw: unknown): HorseDrawState | null {
+  if (!isRecord(raw)) return null;
+  const phase = raw.phase;
+  if (phase !== 'DRAWN' && phase !== 'FLIPPING' && phase !== 'REVEALED') return null;
+  const cardIndex = Number(raw.cardIndex);
+  const selectedAt = Number(raw.selectedAt);
+  if (!Number.isInteger(cardIndex) || cardIndex < 0 || cardIndex > 7 || !Number.isFinite(selectedAt))
+    return null;
+
+  const optionalTime = (key: string): number | undefined => {
+    if (raw[key] === undefined || raw[key] === null) return undefined;
+    const value = Number(raw[key]);
+    return Number.isFinite(value) ? value : undefined;
+  };
+  const revealStartedAt = optionalTime('revealStartedAt');
+  const revealAt = optionalTime('revealAt');
+  const revealedAt = optionalTime('revealedAt');
+  const battleStartedAt = optionalTime('battleStartedAt');
+  const rankValue = raw.rank === undefined || raw.rank === null ? undefined : Number(raw.rank);
+  const rank =
+    rankValue === undefined
+      ? undefined
+      : Number.isInteger(rankValue) && rankValue >= 1 && rankValue <= 8
+        ? (rankValue as HorseDrawState['rank'])
+        : null;
+  const targetId = raw.targetId === undefined || raw.targetId === null
+    ? undefined
+    : participant(raw.targetId)
+      ? raw.targetId
+      : null;
+  if (rank === null || targetId === null) return null;
+  if ((rank === undefined) !== (targetId === undefined)) return null;
+
+  // A state without a started reveal must not carry any hidden outcome.  Once
+  // the owner presses the button, the target is intentionally public while
+  // the 2.4-second flip is in progress so every client can render the same
+  // front face; `advanceHorseReveal` later records the completed timestamp.
+  if (phase === 'DRAWN' &&
+      (revealStartedAt !== undefined || revealAt !== undefined || revealedAt !== undefined ||
+        rank !== undefined || targetId !== undefined)) return null;
+  if (phase !== 'DRAWN' &&
+      (revealStartedAt === undefined || revealAt === undefined || rank === undefined || targetId === undefined ||
+        revealAt < revealStartedAt || revealStartedAt < selectedAt)) return null;
+  if (phase === 'FLIPPING' && revealedAt !== undefined) return null;
+  if (phase === 'REVEALED' && revealedAt === undefined) return null;
+  if (battleStartedAt !== undefined && phase !== 'REVEALED') return null;
+
+  return {
+    phase,
+    cardIndex,
+    selectedAt,
+    ...(revealStartedAt === undefined ? {} : { revealStartedAt }),
+    ...(revealAt === undefined ? {} : { revealAt }),
+    ...(revealedAt === undefined ? {} : { revealedAt }),
+    ...(rank === undefined ? {} : { rank }),
+    ...(targetId === undefined ? {} : { targetId }),
+    ...(battleStartedAt === undefined ? {} : { battleStartedAt }),
+  };
+}
+
 function normalizeOnlineRoundSummary(raw: unknown): OnlineRoundSummary | null {
   if (!isRecord(raw)) return null;
   const id = typeof raw.id === 'string' ? raw.id : '';
@@ -2092,6 +2177,12 @@ export function normalizeCompetition(raw: unknown): Competition | null {
     fail('INVALID_STATE', '活動中的同分加賽不存在。');
   if (activeTiebreakId && groupTiebreaks[activeTiebreakId].status !== 'ACTIVE')
     fail('INVALID_STATE', '已完成的同分加賽不能標示為活動中。');
+  const horseDrawState =
+    raw.horseDrawState === undefined || raw.horseDrawState === null
+      ? undefined
+      : normalizeHorseDrawState(raw.horseDrawState);
+  if (raw.horseDrawState !== undefined && raw.horseDrawState !== null && !horseDrawState)
+    fail('INVALID_STATE', '黑馬抽牌展示狀態格式錯誤。');
   const normalized: Competition = {
     id: typeof raw.id === 'string' ? raw.id : '',
     eventId: typeof raw.eventId === 'string' ? raw.eventId : '',
@@ -2120,6 +2211,7 @@ export function normalizeCompetition(raw: unknown): Competition | null {
     horseChallenge: isRecord(raw.horseChallenge)
       ? normalizeHorseChallenge(raw.horseChallenge)
       : null,
+    ...(horseDrawState ? { horseDrawState } : {}),
     finalRanking:
       Array.isArray(raw.finalRanking) && raw.finalRanking.length
         ? raw.finalRanking.filter(participant)

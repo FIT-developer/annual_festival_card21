@@ -9,7 +9,8 @@ import {
   type CompetitionCommand,
 } from '../shared/competition';
 import { createOnlineGame } from '../shared/online-game';
-import { DRAW_SLOTS, PARTICIPANTS, type EventSnapshot } from '../shared/domain';
+import { DRAW_SLOTS, GAME_RULES_VERSION, PARTICIPANTS, type EventSnapshot } from '../shared/domain';
+import { horseDrawFixture } from './e2e/online-fixtures';
 
 type FakeRecord = Record<string, unknown>;
 
@@ -235,6 +236,15 @@ describe('annual festival Worker', () => {
     releaseSignIn();
     expect((await staleLogin).status).toBe(200);
     expect((test.firebase.event as EventSnapshot).checkedIn).toEqual({});
+  });
+
+  it('accepts all nine simultaneous re-check-ins without losing a seat to CAS contention', async () => {
+    const t = setup();
+    for (const participant of PARTICIPANTS) t.firebase.users.set(`id-token:participant-${participant.id}`, `participant-${participant.id}`);
+    const joined = await Promise.all(PARTICIPANTS.map(participant => t.app.fetch(t.postJson('/api/event/check-in', { expectedRound: 1 }, { authorization: `Bearer id-token:participant-${participant.id}` }))));
+    expect(joined.map(response => response.status)).toEqual(Array(9).fill(200));
+    expect((t.firebase.event as EventSnapshot).phase).toBe('READY');
+    expect(Object.keys((t.firebase.event as EventSnapshot).checkedIn)).toHaveLength(9);
   });
 
   it('keeps shared-IP headroom for all participants, host, and a retry', async () => {
@@ -590,6 +600,77 @@ describe('competition Worker integration', () => {
     expect(responses.map((response) => response.status)).toEqual(Array(8).fill(409));
     expect(t.firebase.competitions.get('competitions/draw-test')).toEqual(oldPublic);
     expect(t.firebase.onlineGames.get('private/onlineGames/draw-test')).toEqual(oldPrivate);
+  });
+
+  it('requires all nine own-identity rule acknowledgements before the first match and clears them in a new event', async () => {
+    const t = await ready();
+    (t.firebase.event as EventSnapshot).rulesVersion = GAME_RULES_VERSION;
+    (t.firebase.event as EventSnapshot).rulesRead = {};
+    expect((await t.start()).status).toBe(409);
+    expect((await t.post('/api/event/rules', { expectedRound: 1, rulesVersion: GAME_RULES_VERSION })).status).toBe(403);
+    const first = await t.post('/api/event/rules', { expectedRound: 1, rulesVersion: GAME_RULES_VERSION, participantId: 'brian' }, true);
+    expect(first.status).toBe(200);
+    expect(Object.keys((t.firebase.event as EventSnapshot).rulesRead!)).toEqual(['jacky']);
+    expect((await t.start()).status).toBe(409);
+    for (const participant of PARTICIPANTS) t.firebase.users.set(`id-token:participant-${participant.id}`, `participant-${participant.id}`);
+    const acknowledgements = await Promise.all(PARTICIPANTS.map(participant => t.app.fetch(t.postJson('/api/event/rules', { expectedRound: 1, rulesVersion: GAME_RULES_VERSION }, { authorization: `Bearer id-token:participant-${participant.id}` }))));
+    expect(acknowledgements.map(response => response.status)).toEqual(Array(9).fill(200));
+    expect(Object.keys((t.firebase.event as EventSnapshot).rulesRead!)).toHaveLength(9);
+    expect((await t.start()).status).toBe(200);
+    expect((await t.post('/api/event/new', { confirm: 'NEW_EVENT', expectedRound: 1 })).status).toBe(200);
+    expect((t.firebase.event as EventSnapshot).rulesRead).toBeUndefined();
+    expect((await t.post('/api/event/rules', { expectedRound: 1, rulesVersion: GAME_RULES_VERSION }, true)).status).toBe(409);
+  });
+
+  it('keeps a horse selection secret until owner reveal and waits for host to start the battle', async () => {
+    const t = await ready();
+    const fixture = horseDrawFixture('draw-test', 1_700_000_000_000);
+    fixture.online.privateHorseDeck = [4, 1, 2, 3, 5, 6, 7, 8];
+    t.firebase.event = fixture.event;
+    t.firebase.competitions.set('competitions/draw-test', fixture.competition);
+    t.firebase.onlineGames.set('private/onlineGames/draw-test', fixture.online);
+    t.firebase.users.set('id-token:participant-winnie', 'participant-winnie');
+    const horsePost = (path: string, value: unknown) => t.app.fetch(t.postJson(path, value, { authorization: 'Bearer id-token:participant-winnie' }));
+    const selection = { drawId: 'draw-test', expectedRound: 1, cardIndex: 0, requestId: 'horse-reveal-selection' };
+    const transition = { drawId: 'draw-test', expectedRound: 1 };
+    expect((await t.post('/api/competition/horse-card', selection)).status).toBe(403);
+    const drawn = await horsePost('/api/competition/horse-card', selection);
+    expect(drawn.status).toBe(200);
+    const drawnPublic = (await drawn.json() as { competition: Competition }).competition;
+    expect(drawnPublic.status).toBe('HORSE_DRAW');
+    expect(drawnPublic.horseDrawState).toMatchObject({ phase: 'DRAWN', cardIndex: 0 });
+    expect(drawnPublic.horseDrawState).not.toHaveProperty('rank');
+    expect(drawnPublic.horseDrawState).not.toHaveProperty('targetId');
+    expect(drawnPublic.horseChallenge).toBeNull();
+    expect(drawnPublic.matches.horse).toBeUndefined();
+    expect(drawnPublic.audit.some(entry => entry.type === 'horse-draw')).toBe(false);
+    expect((await t.post('/api/competition/horse-reveal', transition)).status).toBe(403);
+    expect((await t.post('/api/competition/horse-reveal', transition, true)).status).toBe(403);
+    const revealed = await horsePost('/api/competition/horse-reveal', transition);
+    expect(revealed.status).toBe(200);
+    const flipping = (await revealed.json() as { competition: Competition }).competition;
+    expect(flipping.status).toBe('HORSE_DRAW');
+    expect(flipping.horseDrawState).toMatchObject({ phase: 'FLIPPING', rank: 4, targetId: fixture.competition.ranking![3] });
+    expect(flipping.horseDrawState!.revealAt! - flipping.horseDrawState!.revealStartedAt!).toBe(2400);
+    expect((await t.post('/api/competition/horse-start', transition)).status).toBe(409);
+    expect((await horsePost('/api/competition/horse-start', transition)).status).toBe(403);
+    t.advance(4000);
+    const status = await t.app.fetch(t.request('/api/competition/status?drawId=draw-test', { headers: { authorization: 'Bearer id-token:participant-winnie' } }));
+    const completedReveal = (await status.json() as { competition: Competition }).competition;
+    expect(completedReveal.status).toBe('HORSE_DRAW');
+    expect(completedReveal.horseDrawState?.phase).toBe('REVEALED');
+    expect(completedReveal.activeMatchId).toBeNull();
+    const start = await t.post('/api/competition/horse-start', transition);
+    expect(start.status).toBe(200);
+    const battle = (await start.json() as { competition: Competition }).competition;
+    expect(battle.status).toBe('HORSE_BATTLE');
+    expect(battle.horseChallenge).toMatchObject({ rank: 4, targetId: fixture.competition.ranking![3] });
+    const replay = await t.post('/api/competition/horse-start', transition);
+    expect(replay.status).toBe(200);
+    expect((await replay.json() as { competition: Competition }).competition.version).toBe(battle.version);
+    await t.post('/api/event/new', { confirm: 'NEW_EVENT', expectedRound: 1 });
+    expect((await t.post('/api/competition/horse-start', transition)).status).toBe(409);
+    expect((await horsePost('/api/competition/horse-reveal', transition)).status).toBe(409);
   });
 
   it('serializes competing writes, rejects stale versions and repairs a missing creation after claim', async () => {

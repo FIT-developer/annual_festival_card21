@@ -146,6 +146,13 @@ test.describe('ten-window online card flow', () => {
         pages.map((page) => expect(page.locator('.group-card.is-revealed')).toHaveCount(5)),
       );
 
+      await expect(host.locator('[data-start-opening-match]')).toBeDisabled();
+      await Promise.all(pages.slice(1).map(async page => {
+        const rules = page.getByRole('dialog');
+        await expect(rules).toBeVisible();
+        await rules.getByRole('button', { name: '我了解，準備開戰', exact: true }).click();
+        await expect(rules).toBeHidden();
+      }));
       const opening = await beginOpeningMatch(host);
       expect(opening.event.draw?.assignments).toEqual(drawn.draw!.assignments);
       await Promise.all(

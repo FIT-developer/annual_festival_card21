@@ -11,6 +11,7 @@ import {
   readOnline,
   waitForDealFinished,
   card,
+  revealAndStartHorse,
 } from './online-fixtures';
 
 test.describe('online card edge flows', () => {
@@ -32,6 +33,7 @@ test.describe('online card edge flows', () => {
         displayName: 'Winnie',
       });
       await horse.locator('[data-horse-card="0"]').click();
+      await revealAndStartHorse(horse, host);
       await expect
         .poll(async () => (await readCompetition(host, drawId)).status)
         .toBe('HORSE_BATTLE');
@@ -166,11 +168,12 @@ test.describe('online card edge flows', () => {
       // Index 2 is chosen through the horse-owner UI. A host has no enabled
       // button and cannot submit the legacy rank command from this stage.
       await horse.locator('[data-horse-card="2"]').click();
+      await revealAndStartHorse(horse, host);
       await expect
         .poll(async () => (await readCompetition(host, drawId)).status)
         .toBe('HORSE_BATTLE');
       const afterHorse = await readOnline(host, drawId);
-      expect(afterHorse.horseDraw).toEqual({ requestId: expect.any(String), cardIndex: 2 });
+      expect(afterHorse.horseDraw).toMatchObject({ requestId: expect.any(String), cardIndex: 2 });
       expect(afterHorse.competition.horseChallenge?.cardIndex).toBe(2);
       const targetId = afterHorse.competition.horseChallenge!.targetId;
 

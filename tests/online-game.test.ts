@@ -12,9 +12,12 @@ import {
   createOnlineGame,
   dealRound,
   drawHorseCard,
+  advanceHorseReveal,
   getOwnHand,
   normalizeOnlineGame,
   projectCompetition,
+  revealHorseCard,
+  startHorseBattle,
   type OnlineGame,
   OnlineGameError,
 } from '../shared/online-game';
@@ -321,7 +324,7 @@ describe('online private aggregate', () => {
     expect(codeOf(() => drawHorseCard(state, 'jacky', 0, 'horse-1', 2))).toBe('NOT_PARTICIPANT');
   });
 
-  it('shuffles the private horse deck at locked ranking and exposes only the chosen index', () => {
+  it('separates private horse selection, synchronized reveal, and host battle start', () => {
     let competition = createCompetition(event(), 1);
     for (let index = 0; index < 4; index += 1) {
       competition = applyCompetitionCommand(competition, { type: 'start-next' }, index + 2);
@@ -376,11 +379,66 @@ describe('online private aggregate', () => {
     );
     expect(state.privateHorseDeck).toHaveLength(8);
     const drawn = drawHorseCard(state, 'winnie', 0, 'horse-pick', 32, () => new Uint8Array([0]));
-    expect(drawn.competition.horseChallenge?.cardIndex).toBe(0);
-    expect(drawn.competition.horseChallenge?.rank).toBeGreaterThanOrEqual(1);
-    expect(drawn.competition.horseChallenge?.rank).toBeLessThanOrEqual(8);
+    expect(drawn.competition.status).toBe('HORSE_DRAW');
+    expect(drawn.competition.horseChallenge).toBeNull();
+    expect(drawn.competition.activeMatchId).toBeNull();
+    expect(drawn.competition.horseDrawState).toEqual({
+      phase: 'DRAWN',
+      cardIndex: 0,
+      selectedAt: 32,
+    });
+    expect(drawn.competition.horseDrawState).not.toHaveProperty('rank');
+    expect(drawn.competition.horseDrawState).not.toHaveProperty('targetId');
     expect(projectCompetition(drawn)).not.toHaveProperty('privateHorseDeck');
+    expect(projectCompetition(drawn).horseChallenge).toBeNull();
     expect(drawHorseCard(drawn, 'winnie', 0, 'horse-pick', 33)).toEqual(drawn);
     expect(codeOf(() => drawHorseCard(drawn, 'winnie', 1, 'other-pick', 33))).toBe('CHOICE_LOCKED');
+
+    expect(codeOf(() => startHorseBattle(drawn, 1000))).toBe('INVALID_STATE');
+    const flipping = revealHorseCard(drawn, 'winnie', 33);
+    const rank = drawn.privateHorseDeck![0] as 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
+    const targetId = state.competition.ranking![rank - 1];
+    expect(flipping.competition.status).toBe('HORSE_DRAW');
+    expect(flipping.competition.horseChallenge).toBeNull();
+    expect(flipping.competition.horseDrawState).toMatchObject({
+      phase: 'FLIPPING',
+      cardIndex: 0,
+      selectedAt: 32,
+      revealStartedAt: 1032,
+      revealAt: 3432,
+      rank,
+      targetId,
+    });
+    expect(revealHorseCard(flipping, 'winnie', 34)).toEqual(flipping);
+    const beforeFinish = advanceHorseReveal(flipping, 3431);
+    expect(beforeFinish).toEqual(flipping);
+    const revealed = advanceHorseReveal(flipping, 3432);
+    expect(revealed.competition.status).toBe('HORSE_DRAW');
+    expect(revealed.competition.horseDrawState).toMatchObject({
+      phase: 'REVEALED',
+      revealedAt: 3432,
+      rank,
+      targetId,
+    });
+    expect(advanceHorseReveal(revealed, 5000)).toEqual(revealed);
+    const battle = startHorseBattle(revealed, 3432);
+    expect(battle.competition.status).toBe('HORSE_BATTLE');
+    expect(battle.competition.activeMatchId).toBe('horse');
+    expect(battle.competition.horseChallenge?.cardIndex).toBe(0);
+    expect(battle.competition.horseChallenge?.rank).toBe(rank);
+    expect(battle.competition.horseDrawState?.battleStartedAt).toBe(3432);
+    expect(startHorseBattle(battle, 4000)).toEqual(battle);
+
+    // Existing archives predate the presentation timeline. They remain
+    // readable and replay-idempotent instead of being forced through a new
+    // reveal sequence.
+    const legacyRaw = structuredClone(battle) as unknown as Record<string, any>;
+    delete legacyRaw.horsePresentation;
+    delete legacyRaw.competition.horseDrawState;
+    legacyRaw.horseDraw = { requestId: 'legacy-horse', cardIndex: 0 };
+    const legacy = normalizeOnlineGame(legacyRaw)!;
+    expect(legacy).toBeTruthy();
+    expect(projectCompetition(legacy)).not.toHaveProperty('horseDrawState');
+    expect(startHorseBattle(legacy, 5000)).toEqual(legacy);
   });
 });

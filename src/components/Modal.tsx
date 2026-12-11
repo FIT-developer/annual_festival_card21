@@ -5,17 +5,21 @@ interface ModalProps {
   open: boolean;
   title: string;
   eyebrow?: string;
-  onClose: () => void;
+  onClose?: () => void;
   children: ReactNode;
   size?: 'small' | 'medium' | 'large';
   labelledBy?: string;
+  /** Mandatory dialogs can keep the user in place until the required action is complete. */
+  dismissible?: boolean;
+  /** Optional selector for the element that should receive focus when opening. */
+  initialFocusSelector?: string;
 }
 
 const FOCUSABLE =
-  'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [href], [tabindex]:not([tabindex="-1"])';
+  'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [href], [tabindex]:not([tabindex="-1"])';
 
 /** A small, dependency-free dialog with Esc, backdrop and focus-trap behaviour. */
-export function Modal({ open, title, eyebrow, onClose, children, size = 'medium', labelledBy }: ModalProps) {
+export function Modal({ open, title, eyebrow, onClose, children, size = 'medium', labelledBy, dismissible = true, initialFocusSelector }: ModalProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const onCloseRef = useRef(onClose);
@@ -26,15 +30,16 @@ export function Modal({ open, title, eyebrow, onClose, children, size = 'medium'
     previousFocusRef.current = document.activeElement as HTMLElement | null;
 
     const focusFirst = () => {
+      const initial = initialFocusSelector ? dialogRef.current?.querySelector<HTMLElement>(initialFocusSelector) : null;
       const first = dialogRef.current?.querySelector<HTMLElement>(FOCUSABLE);
-      first?.focus();
+      (initial ?? first)?.focus();
     };
     const timer = window.setTimeout(focusFirst, 0);
 
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
+      if (event.key === 'Escape' && dismissible) {
         event.preventDefault();
-        onCloseRef.current();
+        onCloseRef.current?.();
         return;
       }
       if (event.key !== 'Tab' || !dialogRef.current) return;
@@ -42,6 +47,12 @@ export function Modal({ open, title, eyebrow, onClose, children, size = 'medium'
       if (!focusables.length) return;
       const first = focusables[0];
       const last = focusables[focusables.length - 1];
+      const initial = initialFocusSelector ? dialogRef.current.querySelector<HTMLElement>(initialFocusSelector) : null;
+      if (event.shiftKey && initial && document.activeElement === initial) {
+        event.preventDefault();
+        last.focus();
+        return;
+      }
       if (event.shiftKey && document.activeElement === first) {
         event.preventDefault();
         last.focus();
@@ -59,12 +70,12 @@ export function Modal({ open, title, eyebrow, onClose, children, size = 'medium'
       document.body.classList.remove('modal-open');
       previousFocusRef.current?.focus?.();
     };
-  }, [open]);
+  }, [dismissible, initialFocusSelector, open]);
 
   if (!open) return null;
 
   return (
-    <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
+    <div className="modal-backdrop" onMouseDown={(event) => dismissible && event.target === event.currentTarget && onClose?.()}>
       <div
         aria-labelledby={labelledBy ?? 'modal-title'}
         aria-modal="true"
@@ -78,9 +89,11 @@ export function Modal({ open, title, eyebrow, onClose, children, size = 'medium'
             {eyebrow ? <p className="modal__eyebrow">{eyebrow}</p> : null}
             <h2 id={labelledBy ?? 'modal-title'}>{title}</h2>
           </div>
-          <button aria-label="關閉視窗" className="icon-button" onClick={onClose} type="button">
-            <X size={20} strokeWidth={2.5} />
-          </button>
+          {dismissible ? (
+            <button aria-label="關閉視窗" className="icon-button" onClick={onClose} type="button">
+              <X size={20} strokeWidth={2.5} />
+            </button>
+          ) : null}
         </div>
         {children}
       </div>

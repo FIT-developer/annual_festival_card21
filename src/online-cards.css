@@ -190,6 +190,43 @@
 .oc-score-card--second {
   border-top-color: var(--oc-gray);
 }
+.oc-score-card.is-round-winner,
+.oc-public-player.is-round-winner,
+.group-tiebreak-public-player.is-round-winner {
+  position: relative;
+  border-color: #c79832;
+  background: linear-gradient(135deg, #fff9e7, #fffdf7);
+  box-shadow: 0 0 0 1px #e4bd62, 0 0 19px #d6a02b24;
+}
+.oc-score-card.is-round-winner::after,
+.oc-public-player.is-round-winner::after,
+.group-tiebreak-public-player.is-round-winner::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  border: 2px solid #e4bd62;
+  border-radius: inherit;
+  box-shadow: 0 0 14px #e4bd6255;
+  opacity: .55;
+  pointer-events: none;
+  animation: oc-round-winner-glow 2s ease-in-out infinite alternate;
+}
+.oc-winner-label {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 8px;
+  color: #78510d;
+  font-size: 13px;
+  font-weight: 800;
+}
+@keyframes oc-round-winner-glow { to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  .oc-score-card.is-round-winner::after,
+  .oc-public-player.is-round-winner::after,
+  .group-tiebreak-public-player.is-round-winner::after { animation: none; }
+}
 .oc-score-card__person {
   min-width: 0;
   gap: 8px;

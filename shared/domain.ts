@@ -25,6 +25,7 @@ export const GROUPS: { id: GroupId; name: string; shortName: string; color: stri
 export const DRAW_SLOTS: GroupId[] = ['bear', 'bear', 'carp', 'carp', 'plum', 'plum', 'bubble_tea', 'bubble_tea', 'dark_horse'];
 export const DRAW_DURATION_MS = 14000;
 export const EVENT_ID = 'annual-festival';
+export const GAME_RULES_VERSION = '2026-12-10-v1';
 
 export interface EventSnapshot {
   id: string;
@@ -41,6 +42,9 @@ export interface EventSnapshot {
   updatedAt: number;
   /** Claimed atomically before creating a competition; prevents grouping reset races. */
   competitionId?: string;
+  /** Present on newly drawn events; legacy ongoing events remain playable. */
+  rulesVersion?: string;
+  rulesRead?: Partial<Record<ParticipantId, { readAt: number }>>;
 }
 
 export interface Session {
@@ -63,6 +67,10 @@ export function visiblePhase(event: EventSnapshot, now = Date.now()): Phase {
 
 export function checkedInCount(event: EventSnapshot): number {
   return PARTICIPANTS.filter((p) => !!event.checkedIn?.[p.id]).length;
+}
+
+export function rulesReadCount(event: EventSnapshot): number {
+  return PARTICIPANTS.filter(participant => !!event.rulesRead?.[participant.id]).length;
 }
 
 export function validateAssignments(value: unknown): value is Record<ParticipantId, GroupId> {
