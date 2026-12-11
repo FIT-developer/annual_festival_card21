@@ -61,7 +61,7 @@ DEAL_LEAD_MS=400，DEAL_CARD_MS=450。dealtAt=now+400ms。第一張 A 於 dealtA
 
 同一回合不能重發；相同 requestId 重送或不同 requestId 指向同一已發回合都返回現況，不重新抽。既有回合之後的重送也不得重發。完成後選擇鎖定，同一 roundId+pointIndex 重送冪等，不同選擇拒絕；兩位完成同時發生由 CAS 合併。第二位完成時以實際手牌及選擇呼叫既有計分 reducer，僅提交一次。pointIndex=0 是有效選擇，不可用 truthiness 判斷。
 
-公開 Competition.version 在發牌、第一位完成、第二位完成時遞增；updatedAt 同步。ready 不包含選到哪張牌。REVEALED 的牌面才存入 MatchRound 公開歷史。主動 host command 不得直接 submit-round/correct-round 繞過發牌。新場 start-next/create-tiebreak/horse-draw 清除前一場 onlineRound；已有待完成手牌時不得切換／重洗。保留 legacy scoring pure functions 給內部計分與歷史驗證。
+公開 Competition.version 在發牌、第一位完成、第二位完成時遞增；updatedAt 同步。ready 不包含選到哪張牌。REVEALED 的牌面才存入 MatchRound 公開歷史。主動 host command 不得直接 submit-round 繞過發牌；correct-round 僅主持人、僅最新一場、且每位玩家的牌組必須與該回合已發出牌面完全相同（只能交換點數／花色用途），由 `applyHostCommand` 驗證後才進 reducer，私有回合的鎖定選擇同步更新，牌堆不受影響。頒獎揭曉以公開欄位 `awardRevealStep`（0=前三名遮蔽、1=揭第 3 名、2=揭第 2 名、3=揭第 1 名）與 host command `award-reveal` 同步，`finalize` 設 0、`awards` 要求 3；舊紀錄無此欄位視為 3。demo 沿用同一 command 路徑。新場 start-next/create-tiebreak/horse-draw 清除前一場 onlineRound；已有待完成手牌時不得切換／重洗。保留 legacy scoring pure functions 給內部計分與歷史驗證。
 
 ## Worker 與投影
 
