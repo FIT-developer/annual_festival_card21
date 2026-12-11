@@ -409,7 +409,7 @@
     grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 10px;
     top: 92px;
-    width: min(300px, 100%);
+    width: min(248px, 100%);
     margin: 0 auto;
   }
   .oh-ranking {

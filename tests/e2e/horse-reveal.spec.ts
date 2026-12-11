@@ -92,3 +92,25 @@ test('mobile reduced-motion auto reveal keeps A as one point and retains confirm
     await host.screenshot({ path: 'tmp/qa/horse-reveal-320.png', fullPage: true });
   } finally { await context.close(); }
 });
+
+test('arena hint is fully visible and never overlaps the draw cards', async ({ browser }) => {
+  for (const viewport of [{ width: 1280, height: 1000 }, { width: 390, height: 844 }, { width: 320, height: 568 }]) {
+    const fixture = horseDrawFixture(`e2e-horse-hint-${viewport.width}`);
+    const context = await browser.newContext({ viewport });
+    try {
+      const horse = await context.newPage();
+      await openFixture(horse, fixture, { role: 'participant', participantId: 'winnie', displayName: 'Winnie' });
+      const hint = horse.locator('[data-horse-arena-hint]');
+      await expect(hint).toBeVisible();
+      const overlap = await horse.evaluate(() => {
+        const hintRect = document.querySelector('[data-horse-arena-hint]')!.getBoundingClientRect();
+        return [...document.querySelectorAll('[data-horse-card]')].some(card => {
+          const rect = card.getBoundingClientRect();
+          return rect.left < hintRect.right && rect.right > hintRect.left
+            && rect.top < hintRect.bottom && rect.bottom > hintRect.top;
+        });
+      });
+      expect(overlap).toBe(false);
+    } finally { await context.close(); }
+  }
+});
