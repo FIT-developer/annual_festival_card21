@@ -228,9 +228,13 @@ a { color: inherit; }
 
 /* Dialogs */
 
-.modal-backdrop { position: fixed; z-index: 100; inset: 0; display: grid; place-items: center; overflow-y: auto; padding: 22px; background: rgba(55, 25, 21, .53); backdrop-filter: blur(4px); }
+/* dvh + safe-area insets keep dialogs inside the visible area on iOS Safari,
+   where 100vh extends under the dynamic toolbar and clipped the dialog top.
+   margin:auto (instead of place-items:center) keeps the top reachable when
+   the dialog is taller than the viewport. */
+.modal-backdrop { position: fixed; z-index: 100; inset: 0; display: flex; overflow-y: auto; overscroll-behavior: contain; padding: calc(22px + env(safe-area-inset-top, 0px)) calc(22px + env(safe-area-inset-right, 0px)) calc(22px + env(safe-area-inset-bottom, 0px)) calc(22px + env(safe-area-inset-left, 0px)); background: rgba(55, 25, 21, .53); backdrop-filter: blur(4px); }
 
-.modal { width: min(100%, 510px); max-height: calc(100vh - 44px); overflow-y: auto; border: 1px solid rgba(158, 83, 48, .18); border-radius: 24px; padding: 25px; background: #fffaf2; box-shadow: 0 28px 80px rgba(65, 25, 22, .3); }
+.modal { width: min(100%, 510px); max-height: calc(100vh - 44px); max-height: calc(100dvh - 44px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)); margin: auto; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; border: 1px solid rgba(158, 83, 48, .18); border-radius: 24px; padding: 25px; background: #fffaf2; box-shadow: 0 28px 80px rgba(65, 25, 22, .3); }
 
 .modal--small { width: min(100%, 430px); }
 
@@ -756,8 +760,8 @@ a { color: inherit; }
   .entry-card__heading h2 { font-size: 22px; }
   .entry-choice { min-height: 63px; }
   .landing-footer { flex-direction: column; gap: 8px; padding-bottom: 17px; }
-  .modal-backdrop { padding: 13px; }
-  .modal { max-height: calc(100vh - 26px); border-radius: 20px; padding: 21px 17px; }
+  .modal-backdrop { padding: calc(13px + env(safe-area-inset-top, 0px)) calc(13px + env(safe-area-inset-right, 0px)) calc(13px + env(safe-area-inset-bottom, 0px)) calc(13px + env(safe-area-inset-left, 0px)); }
+  .modal { max-height: calc(100vh - 26px); max-height: calc(100dvh - 26px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)); border-radius: 20px; padding: 21px 17px; }
   .modal__heading h2 { font-size: 24px; }
   .participant-picker__grid { gap: 6px; }
   .participant-chip { padding-right: 4px; padding-left: 4px; font-size: 14px; }
@@ -833,3 +837,32 @@ a { color: inherit; }
 .button.button--mint:hover:not(:disabled) { border-color:#326e52; background:#bee8cf; color:#123d2e; }
 .festival-view-nav button.festival-view-nav__competition:focus-visible,
 .button.button--mint:focus-visible { outline:3px solid #17694d; outline-offset:3px; }
+
+/* Mobile focus mode: while a match is in progress the action area comes
+   first; header, banner, view tabs and the host desk move after it (nothing
+   is deleted, scrolling down still reaches everything). Desktop unchanged. */
+@media (max-width: 768px) {
+  .app-root:has(.game-shell--focus) { overflow: visible; }
+  .game-shell--focus { display: flex; flex-direction: column; }
+  .game-shell--focus .game-main {
+    order: 1;
+    display: flex;
+    flex-direction: column;
+    width: calc(100% - 16px);
+    padding-top: calc(8px + env(safe-area-inset-top, 0px));
+    padding-bottom: 28px;
+  }
+  .game-shell--focus .game-header {
+    order: 2;
+    border-top: 1px solid rgba(125, 75, 51, .13);
+    border-bottom: 0;
+    padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  }
+  .game-shell--focus .game-main > .toast--inline { order: -2; margin-top: 0; }
+  .game-shell--focus .game-main > .competition-panel,
+  .game-shell--focus .game-main > .competition-loading { order: 0; }
+  .game-shell--focus .game-main > .game-banner { order: 2; margin-top: 26px; }
+  .game-shell--focus .game-main > .festival-view-nav { order: 3; }
+  .game-shell--focus .game-main > .competition-host-actions { order: 4; }
+  .game-shell--focus .game-main > .game-layout { order: 5; }
+}

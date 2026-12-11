@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import {
   AlertTriangle,
+  BookOpen,
   Check,
   ClipboardCheck,
   Clock3,
@@ -16,6 +17,7 @@ import {
 import type { EventSnapshot, GroupId, ParticipantId, Session } from '../../shared/domain';
 import { PARTICIPANTS } from '../../shared/domain';
 import {
+  horseClimbState,
   pendingResultMatch,
   type Card,
   type Competition,
@@ -31,6 +33,7 @@ import { CompletedGroupTiebreaks, GroupTiebreakStage } from './GroupTiebreakStag
 import { WinnersPodium } from './WinnersPodium';
 import { OnlineHorseDraw } from './OnlineHorseDraw';
 import { usePrefersReducedMotion } from './animation';
+import { isCompetitionFocusStatus, useFocusAutoScroll } from './focus-mode';
 
 export interface CompetitionPanelProps {
   competition: Competition | null;
@@ -40,6 +43,8 @@ export interface CompetitionPanelProps {
   onStart: () => Promise<unknown>;
   onCommand: (command: CompetitionCommand) => Promise<unknown>;
   error?: string;
+  /** Opens the game-rules modal from the mobile focus status bar. */
+  onOpenRules?: () => void;
 }
 interface DisplayPlayer {
   id: ParticipantId;
@@ -132,7 +137,9 @@ export function CompetitionPanel({
   onStart,
   onCommand,
   error,
+  onOpenRules,
 }: CompetitionPanelProps) {
+  const panelRef = useRef<HTMLElement | null>(null);
   const [busy, setBusy] = useState(false);
   const [localError, setLocalError] = useState('');
   const [rankAnimated, setRankAnimated] = useState(false);
@@ -189,6 +196,15 @@ export function CompetitionPanel({
     if (host && revealed && !busy) void run(onStart);
   };
   const shownError = error || localError;
+  // Stage transitions scroll the mobile action area back to the top once.
+  // Declared before the early return so hook order never changes.
+  const stageKey = [
+    competition?.status ?? '',
+    competition?.activeMatchId ?? '',
+    competition?.onlineRound?.id ?? '',
+    competition?.onlineRound?.phase ?? '',
+  ].join(':');
+  useFocusAutoScroll(stageKey, panelRef, reducedMotion);
 
   if (!competition)
     return (
@@ -218,19 +234,35 @@ export function CompetitionPanel({
     prelimComplete &&
     !pendingResult &&
     match?.status !== 'ACTIVE';
+  const climb = horseClimbState(competition);
+  const climbNextRank =
+    match?.type === 'horse' && match.status === 'COMPLETED' && climb && !climb.complete
+      ? climb.nextRank
+      : null;
   const advanceLabel =
     match?.type === 'horse'
-      ? '確認最終排名'
+      ? climbNextRank
+        ? `開始挑戰第 ${climbNextRank} 名`
+        : '確認最終排名'
       : prelimComplete
         ? '前往同分加賽'
         : '開始下一組初賽';
   const onAdvance = match?.type === 'horse' ? finalize : nextMatch;
+  const focusActive = isCompetitionFocusStatus(competition.status);
   return (
     <section
-      className="competition-panel panel-card"
+      ref={panelRef}
+      className={`competition-panel panel-card${focusActive ? ' competition-panel--focus' : ''}`}
       data-competition-status={competition.status}
       aria-label="決戰 21 點競賽"
     >
+      {focusActive ? (
+        <FocusStatusBar
+          competition={competition}
+          match={showMatch ? match : null}
+          onOpenRules={onOpenRules}
+        />
+      ) : null}
       <PanelHeading
         status={
           competition.status === 'TIEBREAK' && !prelimComplete
@@ -267,17 +299,41 @@ export function CompetitionPanel({
         <OnlineHorseDraw competition={competition} session={session} client={client} />
       ) : null}
       {competition.status === 'HORSE_BATTLE' && match?.status === 'COMPLETED' ? (
-        <FinalizeCard
-          host={host}
-          busy={busy}
-          horseBattle
-          horsePlacement={
-            competition.horseChallenge
-              ? competition.horseChallenge.rank + (competition.horseChallenge.success ? 0 : 1)
-              : undefined
-          }
-          onFinalize={pendingResult ? undefined : () => finalize()}
-        />
+        climbNextRank && climb ? (
+          <FinalizeCard
+            host={host}
+            busy={busy}
+            title={`黑馬贏了，暫定第 ${climb.achievedRank} 名`}
+            description={`依規則必須繼續往上挑戰第 ${climbNextRank} 名${
+              climb.nextTargetId
+                ? `（${displayPlayer(competition, climb.nextTargetId).name}）`
+                : ''
+            }，不能見好就收；這還不是最終排名。`}
+            buttonLabel={`開始挑戰第 ${climbNextRank} 名`}
+            waitingText={
+              pendingResult
+                ? '雙方確認結果後，主持人將開始下一場挑戰'
+                : '等待主持人開始下一場挑戰'
+            }
+            onFinalize={pendingResult ? undefined : () => finalize()}
+          />
+        ) : (
+          <FinalizeCard
+            host={host}
+            busy={busy}
+            title="黑馬挑戰已完成"
+            description={
+              climb?.finalRank
+                ? `黑馬將排第 ${climb.finalRank} 名，確認後產生九人排名與對應獎項。`
+                : '確認後將進入九人最終排名與固定獎項對應。'
+            }
+            buttonLabel="確認最終排名"
+            waitingText={
+              pendingResult ? '雙方確認結果後，主持人將確認最終排名' : '等待主持人確認'
+            }
+            onFinalize={pendingResult ? undefined : () => finalize()}
+          />
+        )
       ) : null}
       {competition.status === 'FINALIZED' || competition.status === 'AWARDS' ? (
         <>
@@ -314,6 +370,77 @@ export function CompetitionPanel({
       ) : null}
       <RulesCard tiebreak={showTiebreakStage} />
     </section>
+  );
+}
+
+/**
+ * Compact sticky status bar for the mobile focus mode. Desktop hides it;
+ * the rich panel heading below carries the same information there.
+ */
+function FocusStatusBar({
+  competition,
+  match,
+  onOpenRules,
+}: {
+  competition: Competition;
+  match: Match | null;
+  onOpenRules?: () => void;
+}) {
+  const onlineRound = competition.onlineRound ?? null;
+  let title: string;
+  let detail: string;
+  let remaining: number | null = null;
+  if (match) {
+    const roundNumber =
+      onlineRound?.roundNumber ?? (match.status === 'COMPLETED' ? match.currentRound : match.nextRound);
+    title =
+      match.type === 'horse'
+        ? '黑馬挑戰賽'
+        : match.type === 'tiebreak'
+          ? '同分加賽'
+          : `${match.groupId ? groupName(match.groupId) : ''}初賽`;
+    title = `${title}・第 ${roundNumber} 回合`;
+    detail = match.players
+      .map((id, index) => `${displayPlayer(competition, id).name} ${match.totals[index]}`)
+      .join('：');
+    remaining =
+      onlineRound?.deckRemaining ?? Math.max(0, 52 - new Set(match.usedCards ?? []).size);
+  } else if (competition.status === 'HORSE_DRAW') {
+    title = '黑馬抽牌';
+    detail = '抽 A～8 定挑戰名次';
+  } else if (onlineRound?.players?.length) {
+    const ready = onlineRound.players.filter((id) => onlineRound.ready?.[id]).length;
+    title = `同分加賽・第 ${onlineRound.roundNumber} 回合`;
+    detail = `${onlineRound.players.length} 人・${ready}/${onlineRound.players.length} 已完成`;
+    remaining = onlineRound.deckRemaining ?? null;
+  } else {
+    title = STATUS_LABELS[competition.status];
+    detail = '等待主持人開始';
+  }
+  return (
+    <div className="focus-status-bar" data-focus-status-bar role="status" aria-label="比賽狀態">
+      <span className="focus-status-bar__title">{title}</span>
+      <span className="focus-status-bar__detail" data-focus-status-detail>
+        {detail}
+      </span>
+      {remaining !== null ? (
+        <span className="focus-status-bar__deck" data-focus-deck-remaining={remaining}>
+          剩 {remaining} 張
+        </span>
+      ) : null}
+      {onOpenRules ? (
+        <button
+          aria-haspopup="dialog"
+          aria-label="玩法說明"
+          className="focus-status-bar__rules"
+          data-open-game-rules-focus
+          onClick={onOpenRules}
+          type="button"
+        >
+          <BookOpen size={16} aria-hidden="true" />
+        </button>
+      ) : null}
+    </div>
   );
 }
 
@@ -529,28 +656,28 @@ function FinalRanking({
 function FinalizeCard({
   host,
   busy,
-  horseBattle,
-  horsePlacement,
+  title,
+  description,
+  buttonLabel,
+  waitingText,
   onFinalize,
 }: {
   host: boolean;
   busy: boolean;
-  horseBattle?: boolean;
-  horsePlacement?: number;
+  title: string;
+  description: string;
+  buttonLabel: string;
+  waitingText: string;
   /** Omitted while the result-acknowledgement bar owns the advance action. */
   onFinalize?: () => void;
 }) {
   return (
-    <div className="competition-finalize-card">
+    <div className="competition-finalize-card" data-horse-advance-card>
       <div>
         <ClipboardCheck size={19} />
         <div>
-          <b>{horseBattle ? '黑馬挑戰已完成' : '八人排名已完成'}</b>
-          <span>
-            {horsePlacement
-              ? `黑馬將排第 ${horsePlacement} 名，確認後產生九人排名與對應獎項。`
-              : '確認後將進入九人最終排名與固定獎項對應。'}
-          </span>
+          <b>{title}</b>
+          <span>{description}</span>
         </div>
       </div>
       {host && onFinalize ? (
@@ -561,11 +688,11 @@ function FinalizeCard({
           onClick={onFinalize}
           type="button"
         >
-          {busy ? '整理中…' : '確認最終排名'}
+          {busy ? '整理中…' : buttonLabel}
         </button>
       ) : (
         <span className="competition-note">
-          <Clock3 size={14} /> {onFinalize ? '等待主持人確認' : '雙方確認結果後，主持人將確認最終排名'}
+          <Clock3 size={14} /> {waitingText}
         </span>
       )}
     </div>

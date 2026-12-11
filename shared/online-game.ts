@@ -1622,7 +1622,12 @@ export function applyHostCommand(
 
   const switching = command.type === 'start-next' || command.type === 'start-group-tiebreak';
   state.competition = applyCompetitionCommand(state.competition, command, at);
-  if (switching) {
+  // A horse-climb advance (`finalize` while the horse keeps winning) opens
+  // the next battle instead of finalizing: it is a match switch, so the
+  // stale revealed round is dropped and the new battle gets its own deck.
+  const climbSwitch =
+    command.type === 'finalize' && Boolean(state.competition.activeMatchId);
+  if (switching || climbSwitch) {
     state.round = null;
     state.competition.onlineRound = null;
     if (state.competition.activeMatchId)

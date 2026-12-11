@@ -1627,3 +1627,78 @@
   font-size: 14px;
   line-height: 1.6;
 }
+
+/* Mobile focus mode: compact sticky status bar + panel reordering.
+   The DECISION 21 heading moves after the action area on phones. */
+.focus-status-bar { display: none; }
+@media (max-width: 768px) {
+  .competition-panel--focus {
+    display: flex;
+    flex-direction: column;
+    overflow: visible;
+    padding: 10px;
+    scroll-margin-top: calc(6px + env(safe-area-inset-top, 0px));
+  }
+  .competition-panel--focus > .focus-status-bar { order: -2; }
+  .competition-panel--focus > .competition-error { order: -1; }
+  .competition-panel--focus > .competition-panel__heading {
+    order: 20;
+    margin-top: 22px;
+    padding-top: 16px;
+    padding-bottom: 0;
+    border-top: 1px solid var(--line);
+    border-bottom: 0;
+  }
+  .focus-status-bar {
+    position: sticky;
+    top: calc(6px + env(safe-area-inset-top, 0px));
+    z-index: 40;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 10px;
+    border: 1px solid rgba(0, 114, 130, 0.22);
+    border-radius: 13px;
+    padding: 7px 8px 7px 12px;
+    background: rgba(255, 253, 247, 0.94);
+    box-shadow: 0 8px 22px rgba(87, 103, 0, 0.1);
+    backdrop-filter: blur(10px);
+    color: #173c43;
+    font-size: 13px;
+    line-height: 1.35;
+  }
+  .focus-status-bar__title { flex: 0 1 auto; font-weight: 900; white-space: nowrap; }
+  .focus-status-bar__detail {
+    min-width: 0;
+    overflow: hidden;
+    color: #005967;
+    font-weight: 800;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .focus-status-bar__deck {
+    flex: 0 0 auto;
+    margin-left: auto;
+    border-radius: 999px;
+    padding: 3px 8px;
+    background: #e4f2f0;
+    color: #005967;
+    font-size: 12px;
+    font-weight: 900;
+    white-space: nowrap;
+  }
+  .focus-status-bar__rules {
+    display: grid;
+    flex: 0 0 36px;
+    width: 36px;
+    height: 36px;
+    place-items: center;
+    border: 1px solid rgba(0, 114, 130, 0.22);
+    border-radius: 10px;
+    background: #fffdf7;
+    color: #005967;
+    cursor: pointer;
+  }
+  .focus-status-bar__deck + .focus-status-bar__rules { margin-left: 0; }
+  .focus-status-bar__rules:focus-visible { outline: 3px solid rgba(0, 114, 130, 0.35); outline-offset: 2px; }
+}

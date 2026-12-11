@@ -25,7 +25,7 @@ export const GROUPS: { id: GroupId; name: string; shortName: string; color: stri
 export const DRAW_SLOTS: GroupId[] = ['bear', 'bear', 'carp', 'carp', 'plum', 'plum', 'bubble_tea', 'bubble_tea', 'dark_horse'];
 export const DRAW_DURATION_MS = 14000;
 export const EVENT_ID = 'annual-festival';
-export const GAME_RULES_VERSION = '2026-12-10-v1';
+export const GAME_RULES_VERSION = '2026-12-11-v2';
 
 export interface EventSnapshot {
   id: string;

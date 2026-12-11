@@ -162,7 +162,11 @@ test('host reveal keeps seats fixed while only the center turns, then reveals al
   await expect(page.locator('.lazy-susan')).toHaveCount(1);
   await expect(page.locator('.lazy-susan__center-label')).toHaveText('');
   await expect(page.locator('.draw-plate.is-arrived')).toHaveCount(8);
-  await expect(page.getByRole('button', { name: '開始黑熊組初賽' })).toBeEnabled();
+  // Rules acknowledgement is mandatory with no host override: after the
+  // reveal, the host must wait until all nine participants confirm the
+  // current rules version before the opening match can start.
+  await expect(page.getByRole('button', { name: '等待全員讀完玩法' })).toBeDisabled();
+  await expect(page.locator('[data-rules-ack-progress]')).toHaveAttribute('data-rules-read-count', '0');
   await expect(page.locator('.group-card--dark_horse h3')).toHaveText('黑馬');
 });
 

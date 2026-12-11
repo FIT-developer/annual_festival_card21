@@ -181,17 +181,42 @@
   position: relative;
   width: 100%;
   height: 100%;
+  overflow: hidden;
   color: #283a3c;
+}
+/* Company logo as a faded card-face watermark: it sits behind the rank and
+   suit, never competing with them. The foreground glyphs carry a white
+   outline plus a soft shadow so they stay readable over the watermark. */
+.oh-card-watermark {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  z-index: 0;
+  width: 78%;
+  height: auto;
+  opacity: 0.13;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  user-select: none;
 }
 .oh-card-center {
   position: absolute;
   inset: 0;
+  z-index: 1;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 4px;
   line-height: 1;
+  text-shadow:
+    0 0 6px #fffdf8,
+    0 0 6px #fffdf8,
+    2px 0 0 #fffdf8,
+    -2px 0 0 #fffdf8,
+    0 2px 0 #fffdf8,
+    0 -2px 0 #fffdf8,
+    0 3px 8px #593c3040;
 }
 .oh-card-center strong { font-size: 70px; font-weight: 800; }
 .oh-card-center > span { font-size: 41px; }
@@ -199,9 +224,14 @@
   position: absolute;
   top: 9px;
   left: 10px;
+  z-index: 1;
   font-size: 17px;
   font-weight: 800;
   line-height: 1.1;
+  text-shadow:
+    0 0 5px #fffdf8,
+    0 0 5px #fffdf8,
+    0 1px 4px #593c3033;
 }
 .oh-card-corner--bottom {
   top: auto;
@@ -417,4 +447,31 @@
   .oh-choice > .oc-card-back {
     transition: none;
   }
+}
+
+/* Mobile focus mode: the draw arena and its action fit the first screen;
+   the step list collapses to one line and the action sticks to the bottom. */
+@media (max-width: 768px) {
+  .oh-draw { margin-top: 4px; border-top: 0; padding-top: 4px; }
+  .oh-heading { display: none; }
+  .oh-steps { gap: 6px; margin: 6px 0 10px; }
+  .oh-steps li { padding-bottom: 5px; font-size: 11px; }
+  .oh-steps li span { display: inline; margin-right: 3px; }
+  .oh-stage-title { min-height: 24px; font-size: 15px; }
+  .oh-arena { height: 330px; }
+  .oh-card-grid { top: 76px; }
+  .oh-footer { gap: 8px; margin-top: 8px; padding-top: 10px; }
+  .oh-action {
+    position: sticky;
+    bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+    z-index: 30;
+    min-height: 52px;
+    box-shadow: 0 -8px 24px rgba(89, 60, 48, 0.18);
+  }
+  .oh-timing { font-size: 11px; }
+  .oh-note { margin-top: 8px; font-size: 12px; }
+}
+@media (max-width: 480px) {
+  .oh-arena { height: 320px; }
+  .oh-card-grid { top: 72px; }
 }

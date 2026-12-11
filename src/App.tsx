@@ -15,6 +15,7 @@ import { HostControls } from './components/HostControls';
 import { Landing } from './components/Landing';
 import { LoadingScreen } from './components/LoadingScreen';
 import { getProgress, TableScene } from './components/TableScene';
+import { isCompetitionFocusStatus } from './components/focus-mode';
 
 const demoRequested = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('demo') === '1';
 
@@ -302,6 +303,7 @@ function GameShell({ client, event, session, actionBusy, appError, onDraw, onSta
   const [now, setNow] = useState(() => client.serverNow());
   const [view, setView] = useState<'table' | 'competition'>('table');
   const [rulesReviewOpen, setRulesReviewOpen] = useState(false);
+  const [competitionFocus, setCompetitionFocus] = useState(false);
   useEffect(() => { if (event.competitionId && !actionBusy) setView('competition'); }, [event.competitionId, actionBusy]);
   const enterCompetition = () => { void onStartCompetition().then(started => { if (started) setView('competition'); }); };
   const phase = visiblePhase(event, now);
@@ -346,8 +348,9 @@ function GameShell({ client, event, session, actionBusy, appError, onDraw, onSta
     };
   }, [client, event.draw?.id, event.draw?.revealAt, event.phase]);
 
+  const focusMode = competitionFocus && view === 'competition' && phase === 'REVEALED';
   return (
-    <div className="game-shell">
+    <div className={`game-shell${focusMode ? ' game-shell--focus' : ''}`} data-focus-mode={focusMode || undefined}>
       <header className="game-header">
         <div className="game-header__brand">
           <span className="brand-mark__seal brand-mark__seal--small">21</span>
@@ -386,7 +389,7 @@ function GameShell({ client, event, session, actionBusy, appError, onDraw, onSta
 
         {view === 'competition' && phase === 'REVEALED' ? viewNavigation : null}
         {view === 'competition' && phase === 'REVEALED' && session.role === 'host' ? (
-          <div className="competition-host-actions" aria-label="主持人新活動控制">
+          <div className="competition-host-actions" data-host-desk aria-label="主持人新活動控制">
             <div className="competition-host-actions__copy">
               <p className="section-eyebrow">HOST DESK</p>
               <p>{event.competitionId ? '目前比賽會結束並建立空白新活動；舊結果會保存。' : '建立空白新活動，讓所有人重新報到。'}</p>
@@ -396,7 +399,7 @@ function GameShell({ client, event, session, actionBusy, appError, onDraw, onSta
             </button>
           </div>
         ) : null}
-        {view === 'competition' && phase === 'REVEALED' ? <CompetitionWorkspace key={event.draw?.id} client={client} event={event} session={session} /> : null}
+        {view === 'competition' && phase === 'REVEALED' ? <CompetitionWorkspace key={event.draw?.id} client={client} event={event} session={session} onFocusChange={setCompetitionFocus} onOpenRules={() => setRulesReviewOpen(true)} /> : null}
         <div className="game-layout" hidden={view === 'competition' && phase === 'REVEALED'}>
           <div className="game-primary">
             <TableScene event={event} now={now} serverNow={client.serverNow} phase={phase} highlightParticipantId={session.participantId} />
@@ -465,7 +468,7 @@ function ParticipantStatus({ competitionNavigation, event, phase, participantId,
 }
 
 
-function CompetitionWorkspace({client,event,session}: {client:GameClient;event:EventSnapshot;session:Session}) {
+function CompetitionWorkspace({client,event,session,onFocusChange,onOpenRules}: {client:GameClient;event:EventSnapshot;session:Session;onFocusChange:(focus:boolean)=>void;onOpenRules:()=>void}) {
   const [competition,setCompetition] = useState<Competition|null>(null);
   const [error,setError] = useState('');
   const [loading,setLoading] = useState(true);
@@ -480,6 +483,10 @@ function CompetitionWorkspace({client,event,session}: {client:GameClient;event:E
     }, e => {if (active) {setError(e.message);setLoading(false);}});
     return () => { active = false; stop(); };
   }, [client,event.draw?.id,event.round,session.role,session.participantId]);
+  useEffect(() => {
+    onFocusChange(isCompetitionFocusStatus(competition?.status));
+  }, [competition?.status, onFocusChange]);
+  useEffect(() => () => onFocusChange(false), [onFocusChange]);
   async function start() {
     const next = await beginOpeningMatch(client, event);
     setCompetition(current => !current || next.version >= current.version ? next : current);
@@ -490,5 +497,5 @@ function CompetitionWorkspace({client,event,session}: {client:GameClient;event:E
     setCompetition(current => !current || next.version >= current.version ? next : current);
   }
   if (loading) return <div className="panel-card competition-loading" role="status">正在同步競賽紀錄…</div>;
-  return <CompetitionPanel client={client} competition={competition} event={event} session={session} onStart={start} onCommand={command} error={error} />;
+  return <CompetitionPanel client={client} competition={competition} event={event} session={session} onStart={start} onCommand={command} error={error} onOpenRules={onOpenRules} />;
 }

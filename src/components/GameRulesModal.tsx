@@ -122,17 +122,19 @@ export function GameRulesModal({
             </div>
             <ul>
               <li>累計分數達到或超過 21 分，當前比賽立即結束；超過 21 的分數照樣保留，不倒退。</li>
-              <li>四組初賽結束後，所有同分者一起比兩張牌：先比點數牌，再比花色牌；仍同值的人繼續比到分出順序，已確定的位置不動。</li>
-              <li>同分比牌不累加初賽積分，也不會為了搶 21 再開一場 21 分賽；接著進行黑馬挑戰，最後產生九人總排名與獎項。</li>
+              <li>四組初賽全部結束後，才依八人最終分數把同分者分群；同分的人一起比兩張牌：先比點數牌，再比花色牌；仍同值的人繼續比到分出順序，已確定的位置不動。</li>
+              <li>同分比牌不累加初賽積分，也不會為了搶 21 再開一場 21 分賽；接著進行黑馬挑戰，全部結束才產生九人總排名與獎項。</li>
+              <li>每場初賽與黑馬挑戰結束後，畫面停留在開牌結果；兩位玩家各自按「知道結果了」確認，主持人才推進到下一場。</li>
             </ul>
           </section>
 
           <section className="game-rules-modal__card game-rules-modal__card--wide">
             <div className="game-rules-modal__card-heading">
               <span className="game-rules-modal__icon"><CheckCircle2 size={18} aria-hidden="true" /></span>
-              <div><p className="game-rules-modal__eyebrow">05・黑馬挑戰</p><h3>抽牌、揭牌，再開戰</h3></div>
+              <div><p className="game-rules-modal__eyebrow">05・黑馬挑戰</p><h3>抽牌定名次，贏了往上打</h3></div>
             </div>
-            <p>黑馬本人從 A～8 的目標牌中只能抽一次；由牌的持有人先揭牌，再由主持人按下開始黑馬挑戰。挑戰成功，黑馬插入抽中的名次；挑戰失敗，黑馬排在該名次的下一名，後面的名次順延。例如挑戰第 4 名失敗，黑馬第 5 名，原第 5～8 名順延為第 6～9 名。</p>
+            <p>黑馬本人從 A～8 只能抽一次，決定起始挑戰名次；牌會移到中央緩慢翻開，黑馬按「確認」後被挑戰者才收到通知，再由主持人開始挑戰。每一場都是新的 21 點對決，打完雙方確認結果、主持人推進。</p>
+            <p>黑馬贏了就插入該名次、後面的名次順延，而且不能見好就收，必須繼續挑戰上一名，一路打到輸掉或打到第 1 名；中途輸掉停在已打到的名次。第一場就失敗，黑馬排在被挑戰者的下一名，後面的名次順延。例如挑戰第 4 名失敗，黑馬第 5 名，原第 5～8 名順延為第 6～9 名。黑馬挑戰全部結束，才產生最終九人排名與獎項。</p>
           </section>
 
           <section className="game-rules-modal__card game-rules-modal__card--wide game-rules-modal__card--deck">
@@ -140,7 +142,7 @@ export function GameRulesModal({
               <span className="game-rules-modal__icon"><BookOpen size={18} aria-hidden="true" /></span>
               <div><p className="game-rules-modal__eyebrow">06・牌局規則</p><h3>一副 52 張牌</h3></div>
             </div>
-            <p>每場使用一副 52 張牌。雙人對決不足四張，或同分比牌不足本回合每人兩張時，由主持人依提示按「洗牌」延續；積分與歷史保留，系統不自動洗牌。請依畫面提示完成自己的選牌。</p>
+            <p>每場對決（包含每一場黑馬挑戰）都使用一副新的 52 張牌。雙人對決不足四張，或同分比牌不足本回合每人兩張時，由主持人依提示按「洗牌」延續；積分與歷史保留，系統不自動洗牌。請依畫面提示完成自己的選牌。</p>
           </section>
         </div>
 

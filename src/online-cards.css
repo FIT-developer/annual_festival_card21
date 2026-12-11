@@ -1385,3 +1385,124 @@
     animation-iteration-count: 1 !important;
   }
 }
+
+/* Mobile focus mode: one-screen action area. The compact status bar in
+   CompetitionPanel replaces the match heading; scores shrink to one row;
+   deal order collapses to a single line; the primary action sticks to the
+   bottom (safe-area aware). Desktop layout is untouched. */
+@media (max-width: 768px) {
+  .oc-online-match {
+    overflow: visible;
+    border-radius: 16px;
+    padding: 12px;
+  }
+  .oc-heading { display: none; }
+  .oc-error { margin: 0 0 10px; }
+
+  /* Compact one-row scoreboard: name / score / distance to 21. */
+  .oc-scoreboard { gap: 8px; margin-top: 0; }
+  .oc-score-card {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    column-gap: 7px;
+    border-radius: 12px;
+    padding: 8px 10px;
+  }
+  .oc-score-card .oc-avatar,
+  .oc-score-card__person small,
+  .oc-score-track { display: none; }
+  .oc-score-card__person b { font-size: 15px; }
+  .oc-score-card__number { margin: 0; }
+  .oc-score-card__number strong { font-size: 22px; }
+  .oc-score-card p { flex-basis: 100%; margin-top: 2px; font-size: 12px; }
+  .oc-winner-label { margin-top: 2px; font-size: 12px; }
+
+  .oc-mode-banner { margin-top: 8px; padding: 8px 10px; font-size: 13px; }
+  .oc-horse-result { margin-left: 0; }
+
+  .oc-main-grid { grid-template-columns: 1fr; gap: 10px; margin-top: 10px; }
+  .oc-main-grid--host .oc-deck-panel { order: -1; }
+  /* Host: the deck panel spans the grid height so the deal button can
+     stick to the bottom of the screen with its waiting status. */
+  .oc-main-grid--host .oc-deck-panel { align-self: stretch; }
+  .oc-deck-card {
+    position: sticky;
+    top: auto;
+    bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+    z-index: 30;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    border-radius: 14px;
+    padding: 10px;
+    box-shadow: 0 -8px 24px rgba(0, 87, 103, 0.14);
+  }
+  .oc-deck-card > .oc-subheading,
+  .oc-deck-visual,
+  .oc-deck-copy { display: none; }
+  .oc-deck-count { flex: 0 0 auto; justify-content: flex-start; }
+  .oc-deck-count strong { font-size: 24px; }
+  .oc-deck-count span { font-size: 12px; }
+  .oc-deck-card > .oc-button--deal,
+  .oc-deck-card > .oc-button--shuffle { flex: 1 1 auto; min-height: 52px; }
+  .oc-deck-card > .oc-readonly-note { flex: 1 1 auto; margin: 0; justify-content: flex-end; text-align: right; }
+
+  .oc-waiting { min-height: 150px; padding: 18px 14px; }
+  .oc-waiting__icon { width: 44px; height: 44px; border-radius: 13px; }
+  .oc-waiting h3 { font-size: 19px; }
+
+  /* Deal order: one compact line, hand first. */
+  .oc-deal-stage { border-radius: 14px; padding: 12px; }
+  .oc-deal-stage__heading { justify-content: flex-end; }
+  .oc-deal-stage__heading > div { display: none; }
+  .oc-deal-countdown { padding: 5px 9px; font-size: 12px; }
+  .oc-deal-timeline { gap: 4px; margin: 8px 0 4px; }
+  .oc-deal-step__dot { width: 24px; height: 24px; margin-bottom: 2px; font-size: 9px; }
+  .oc-deal-step:not(:last-child)::after { top: 11px; left: calc(50% + 13px); width: calc(100% - 20px); }
+  .oc-deal-step b, .oc-deal-step small { display: inline; font-size: 11px; }
+  .oc-deal-step small { margin-left: 3px; }
+
+  .oc-owner-hand { padding-top: 10px; }
+  .oc-owner-hand__header .oc-eyebrow,
+  .oc-owner-hand__header p:last-child { display: none; }
+  .oc-owner-hand h3 { font-size: 17px; }
+  .oc-hand-cards { gap: 8px; margin-top: 8px; }
+  .oc-hand-card { padding: 7px; }
+  .oc-card-face, .oc-card-back--hand { min-height: 116px; }
+  .oc-card-face__rank { font-size: 32px; }
+  .oc-card-choice { min-height: 44px; margin-top: 6px; }
+  .oc-choice-summary { margin-top: 8px; }
+  .oc-note, .oc-success { margin-top: 8px; font-size: 13px; }
+  .oc-complete {
+    position: sticky;
+    bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+    z-index: 30;
+    min-height: 52px;
+    margin-top: 10px;
+    box-shadow: 0 -8px 24px rgba(0, 87, 103, 0.22);
+  }
+  .oc-hand-loading, .oc-observer-hand { min-height: 120px; padding: 14px; }
+  .oc-observer-card-backs .oc-card-back--observer { width: 54px; height: 76px; }
+
+  /* Reveal: four cards + formula stay compact above the ack bar. */
+  .oc-public-round { border-radius: 14px; padding: 12px; }
+  .oc-public-round__heading .oc-eyebrow { display: none; }
+  .oc-public-round h3 { font-size: 17px; }
+  .oc-public-players { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 10px; }
+  .oc-public-player { padding: 9px; }
+  .oc-public-cards { gap: 5px; margin-top: 7px; }
+  .oc-public-card { padding: 7px 3px; }
+  .oc-public-card strong { font-size: 20px; }
+  .oc-public-player__score { margin-top: 6px; }
+  .oc-result-strip { margin-top: 9px; padding: 7px 9px; font-size: 12px; }
+  .oc-history { margin-top: 10px; }
+  .oc-completion { margin-top: 10px; padding: 10px 12px; }
+}
+
+@media (max-width: 380px) {
+  .oc-online-match { padding: 10px; }
+  .oc-card-face, .oc-card-back--hand { min-height: 102px; }
+  .oc-deck-card { display: flex; }
+  .oc-deck-count { justify-content: flex-start; }
+}

@@ -151,6 +151,26 @@ export interface Match {
   resultAdvancedAt?: number;
 }
 
+export interface HorseBattle {
+  rank: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
+  targetId: ParticipantId;
+  matchId: string;
+  result: 'success' | 'failure' | null;
+  winnerId: ParticipantId | null;
+  startedAt: number;
+  completedAt?: number;
+}
+
+/**
+ * Black-horse challenge state. `rank`/`targetId`/`matchId`/`result` always
+ * describe the current (or most recent) battle, which keeps the historical
+ * single-battle shape readable. Records created by the climb rules also
+ * carry `battles`: the horse must keep challenging upward after every win
+ * (no voluntary stop) until it loses or reaches rank 1. `achievedRank` is
+ * the provisional rank already secured by wins; `nextRank` is the rank it
+ * must challenge next after the host advances. Legacy records without
+ * `battles` finalize with the old single-battle insertion.
+ */
 export interface HorseChallenge {
   horseId: ParticipantId;
   rank: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
@@ -163,6 +183,16 @@ export interface HorseChallenge {
   success: boolean | null;
   drawnAt: number;
   completedAt?: number;
+  /** Rank originally drawn; absent on legacy records (equals `rank` then). */
+  drawnRank?: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
+  /** Every climb battle in order; absent on legacy single-battle records. */
+  battles?: HorseBattle[];
+  /** Provisional rank secured by wins so far, or null before the first win. */
+  achievedRank?: number | null;
+  /** Rank the horse must challenge next, or null when the climb is over. */
+  nextRank?: number | null;
+  /** True once the horse lost or reached rank 1 (host advance finalizes). */
+  climbComplete?: boolean;
 }
 
 /**
@@ -210,7 +240,7 @@ export interface CorrectionAudit {
 }
 
 export interface ActionAudit {
-  type: 'ranking-confirmed' | 'horse-draw' | 'finalized' | 'awards';
+  type: 'ranking-confirmed' | 'horse-draw' | 'horse-climb' | 'finalized' | 'awards';
   at: number;
   order?: ParticipantId[];
   rank?: number;
@@ -873,8 +903,117 @@ function setMatchCompletion(match: Match, at: number): void {
   }
 }
 
+/**
+ * Derived climb progress for presentation and host-advance decisions.
+ * Legacy single-battle records (no `battles`) report `legacy: true` and are
+ * always complete once their one battle has a result, so they finalize with
+ * the historical insertion instead of suddenly climbing under new rules.
+ */
+export interface HorseClimbState {
+  legacy: boolean;
+  battles: HorseBattle[];
+  wins: number;
+  drawnRank: number;
+  /** Provisional rank secured by wins; null before the first win. */
+  achievedRank: number | null;
+  /** Rank that must be challenged next; null when no climb remains. */
+  nextRank: number | null;
+  nextTargetId: ParticipantId | null;
+  /** True when the host advance should confirm the final ranking. */
+  complete: boolean;
+  /** Final horse rank once complete; null while the climb continues. */
+  finalRank: number | null;
+}
+
+export function horseClimbState(competition: Competition): HorseClimbState | null {
+  const challenge = competition.horseChallenge;
+  if (!challenge) return null;
+  const battles = challenge.battles ?? [];
+  const legacy = !challenge.battles;
+  const wins = battles.filter((battle) => battle.result === 'success').length;
+  const achievedRank = legacy
+    ? challenge.success
+      ? challenge.rank
+      : null
+    : (challenge.achievedRank ?? null);
+  const nextRank = legacy ? null : (challenge.nextRank ?? null);
+  const complete = legacy
+    ? challenge.result !== null
+    : Boolean(challenge.climbComplete);
+  const finalRank = !complete
+    ? null
+    : achievedRank !== null
+      ? achievedRank
+      : challenge.rank + 1;
+  return {
+    legacy,
+    battles,
+    wins,
+    drawnRank: challenge.drawnRank ?? challenge.rank,
+    achievedRank,
+    nextRank,
+    nextTargetId:
+      nextRank !== null ? (competition.ranking?.[nextRank - 1] ?? null) : null,
+    complete,
+    finalRank,
+  };
+}
+
+/** Recompute climb fields from the battle list after a result or correction. */
+function syncHorseClimb(competition: Competition): void {
+  const challenge = competition.horseChallenge;
+  if (!challenge?.battles) return;
+  const battles = challenge.battles;
+  const lastWin = [...battles].reverse().find((battle) => battle.result === 'success');
+  challenge.achievedRank = lastWin ? lastWin.rank : null;
+  const latest = battles[battles.length - 1];
+  if (latest?.result === 'success' && latest.rank > 1) {
+    challenge.nextRank = latest.rank - 1;
+    challenge.climbComplete = false;
+  } else if (latest?.result) {
+    challenge.nextRank = null;
+    challenge.climbComplete = true;
+  } else {
+    challenge.nextRank = null;
+    challenge.climbComplete = false;
+  }
+}
+
+/** Record the current horse match outcome into the challenge and climb. */
+function recordHorseOutcome(competition: Competition, match: Match, at: number): void {
+  const challenge = competition.horseChallenge;
+  if (!challenge) return;
+  if (match.status !== 'COMPLETED' || !match.winner) {
+    challenge.result = null;
+    challenge.success = null;
+    challenge.winnerId = null;
+    delete challenge.completedAt;
+    const battle = challenge.battles?.find((entry) => entry.matchId === match.id);
+    if (battle) {
+      battle.result = null;
+      battle.winnerId = null;
+      delete battle.completedAt;
+    }
+    syncHorseClimb(competition);
+    return;
+  }
+  const success = match.winner === challenge.horseId;
+  challenge.result = success ? 'success' : 'failure';
+  challenge.success = success;
+  challenge.winnerId = match.winner;
+  challenge.completedAt = at;
+  const battle = challenge.battles?.find((entry) => entry.matchId === match.id);
+  if (battle) {
+    battle.result = success ? 'success' : 'failure';
+    battle.winnerId = match.winner;
+    battle.completedAt = at;
+  }
+  syncHorseClimb(competition);
+}
+
 function updateCompetitionAfterMatch(competition: Competition, match: Match, at: number): void {
   if (match.status === 'ACTIVE') {
+    if (match.type === 'horse') recordHorseOutcome(competition, match, at);
     competition.activeMatchId = match.id;
     competition.status =
       match.type === 'preliminary'
@@ -893,13 +1032,7 @@ function updateCompetitionAfterMatch(competition: Competition, match: Match, at:
   else if (match.type === 'tiebreak') competition.status = 'TIEBREAK';
   else {
     competition.status = 'HORSE_BATTLE';
-    if (competition.horseChallenge) {
-      const success = match.winner === competition.horseChallenge.horseId;
-      competition.horseChallenge.result = success ? 'success' : 'failure';
-      competition.horseChallenge.success = success;
-      competition.horseChallenge.winnerId = match.winner;
-      competition.horseChallenge.completedAt = at;
-    }
+    recordHorseOutcome(competition, match, at);
   }
 }
 
@@ -1125,12 +1258,10 @@ function applyCorrection(
     old,
     new: result.newRound,
   });
-  if (candidateMatch.type === 'horse' && candidate.horseChallenge) {
-    candidate.horseChallenge.result = null;
-    candidate.horseChallenge.success = null;
-    candidate.horseChallenge.winnerId = null;
-    delete candidate.horseChallenge.completedAt;
-  }
+  // The corrected battle's outcome is re-derived below by
+  // updateCompetitionAfterMatch (including climb progress), so a correction
+  // that flips a win to a loss ends the climb at the previously secured
+  // rank instead of leaving stale next-rank state behind.
   // A corrected result is a new result: both players acknowledge again.
   if (candidateMatch.status === 'COMPLETED') candidateMatch.resultAck = {};
   delete candidateMatch.resultAdvancedAt;
@@ -1600,6 +1731,20 @@ function applyHorseDraw(
     winnerId: null,
     success: null,
     drawnAt: at,
+    drawnRank: command.rank,
+    battles: [
+      {
+        rank: command.rank,
+        targetId,
+        matchId,
+        result: null,
+        winnerId: null,
+        startedAt: at,
+      },
+    ],
+    achievedRank: null,
+    nextRank: null,
+    climbComplete: false,
   };
   competition.audit.push({ type: 'horse-draw', at, rank: command.rank, targetId });
   competition.activeMatchId = matchId;
@@ -1607,6 +1752,14 @@ function applyHorseDraw(
   return bump(competition);
 }
 
+/**
+ * Host advance after a completed horse battle. While the climb continues
+ * (the horse won and has not reached rank 1) this creates the next battle
+ * against the rank above — the horse may not stop voluntarily — and the
+ * next challenged participant sees the new match in the public state.
+ * Only a loss, reaching rank 1, or a legacy single-battle record confirms
+ * the final ranking here.
+ */
 function applyFinalize(
   competition: Competition,
   command: FinalizeCommand,
@@ -1624,17 +1777,70 @@ function applyFinalize(
   assertResultAcknowledged(competition, pending, command.force);
   if (pending) pending.resultAdvancedAt = at;
   const { horseChallenge } = competition;
+  const climb = horseClimbState(competition)!;
+
+  if (!climb.complete && climb.nextRank !== null && climb.nextTargetId) {
+    if (Object.keys(competition.matches).length >= MAX_MATCHES)
+      fail('MAX_MATCHES', `單一競賽最多只能有 ${MAX_MATCHES} 場比賽。`);
+    const nextRank = climb.nextRank as HorseChallenge['rank'];
+    const matchId = `horse:${nextRank}`;
+    if (competition.matches[matchId])
+      fail('INVALID_STATE', `黑馬挑戰第 ${nextRank} 名的比賽已經存在。`);
+    const sequence =
+      Math.max(0, ...Object.values(competition.matches).map((match) => match.sequence || 0)) + 1;
+    competition.matches[matchId] = makeMatch(
+      matchId,
+      'horse',
+      [horseChallenge.horseId, climb.nextTargetId],
+      at,
+      undefined,
+      undefined,
+      sequence,
+    );
+    horseChallenge.rank = nextRank;
+    horseChallenge.targetId = climb.nextTargetId;
+    horseChallenge.matchId = matchId;
+    horseChallenge.result = null;
+    horseChallenge.winnerId = null;
+    horseChallenge.success = null;
+    delete horseChallenge.completedAt;
+    horseChallenge.battles = [
+      ...(horseChallenge.battles ?? []),
+      {
+        rank: nextRank,
+        targetId: climb.nextTargetId,
+        matchId,
+        result: null,
+        winnerId: null,
+        startedAt: at,
+      },
+    ];
+    horseChallenge.nextRank = null;
+    horseChallenge.climbComplete = false;
+    competition.audit.push({
+      type: 'horse-climb',
+      at,
+      rank: nextRank,
+      targetId: climb.nextTargetId,
+    });
+    competition.activeMatchId = matchId;
+    competition.status = 'HORSE_BATTLE';
+    competition.onlineRound = null;
+    return bump(competition);
+  }
+
   const finalRanking = [...competition.ranking];
-  if (horseChallenge.success) {
-    const targetIndex = finalRanking.indexOf(horseChallenge.targetId);
-    if (targetIndex < 0) fail('FINAL_RANKING_INVALID', '找不到黑馬挑戰對象的原排名。');
-    finalRanking.splice(targetIndex, 0, horseChallenge.horseId);
+  if (climb.achievedRank !== null) {
+    // Insert at the highest rank the horse actually won: every player it
+    // beat (and everyone below) shifts down one slot. This also covers a
+    // mid-climb loss, which keeps the last secured rank.
+    finalRanking.splice(climb.achievedRank - 1, 0, horseChallenge.horseId);
   } else {
     const targetIndex = finalRanking.indexOf(horseChallenge.targetId);
     if (targetIndex < 0) fail('FINAL_RANKING_INVALID', '找不到黑馬挑戰對象的原排名。');
-    // A failed challenge goes immediately below the challenged rank.  This
-    // keeps the target in place and shifts every lower-ranked finalist down
-    // one slot; rank 8 naturally remains the ninth/final position.
+    // A failed first challenge goes immediately below the challenged rank.
+    // This keeps the target in place and shifts every lower-ranked
+    // finalist down one slot; rank 8 naturally remains the ninth position.
     finalRanking.splice(targetIndex + 1, 0, horseChallenge.horseId);
   }
   if (new Set(finalRanking).size !== 9)
@@ -2085,6 +2291,32 @@ function normalizeGroupTiebreak(id: string, raw: unknown): GroupTiebreak | null 
   };
 }
 
+function normalizeHorseBattle(raw: unknown): HorseBattle | null {
+  if (!isRecord(raw)) return null;
+  const targetId = participant(raw.targetId) ? raw.targetId : null;
+  const rank = Number(raw.rank);
+  if (
+    !targetId ||
+    !Number.isInteger(rank) ||
+    rank < 1 ||
+    rank > 8 ||
+    typeof raw.matchId !== 'string' ||
+    !raw.matchId
+  )
+    return null;
+  return {
+    rank: rank as HorseBattle['rank'],
+    targetId,
+    matchId: raw.matchId,
+    result: raw.result === 'success' || raw.result === 'failure' ? raw.result : null,
+    winnerId: participant(raw.winnerId) ? raw.winnerId : null,
+    startedAt: Number(raw.startedAt) || 0,
+    ...(Number.isFinite(Number(raw.completedAt)) && raw.completedAt !== undefined && raw.completedAt !== null
+      ? { completedAt: Number(raw.completedAt) }
+      : {}),
+  };
+}
+
 function normalizeHorseChallenge(raw: Record<string, unknown>): HorseChallenge | null {
   const horseId = participant(raw.horseId) ? raw.horseId : null;
   const targetId = participant(raw.targetId) ? raw.targetId : null;
@@ -2098,6 +2330,26 @@ function normalizeHorseChallenge(raw: Record<string, unknown>): HorseChallenge |
     typeof raw.matchId !== 'string'
   )
     return null;
+  // RTDB drops nulls, so a stored climb record may lose achievedRank /
+  // nextRank while they are null; their presence is restored from `battles`.
+  const rawBattles = Array.isArray(raw.battles)
+    ? raw.battles
+    : isRecord(raw.battles)
+      ? Object.entries(raw.battles)
+          .sort(([a], [b]) => Number(a) - Number(b))
+          .map(([, value]) => value)
+      : null;
+  const battles = rawBattles
+    ? rawBattles.flatMap((value) => {
+        const battle = normalizeHorseBattle(value);
+        return battle ? [battle] : [];
+      })
+    : null;
+  if (rawBattles && (!battles || battles.length !== rawBattles.length || battles.length === 0))
+    return null;
+  const drawnRank = Number(raw.drawnRank);
+  const achievedRank = Number(raw.achievedRank);
+  const nextRank = Number(raw.nextRank);
   return {
     horseId,
     rank: rank as HorseChallenge['rank'],
@@ -2110,7 +2362,24 @@ function normalizeHorseChallenge(raw: Record<string, unknown>): HorseChallenge |
     winnerId: participant(raw.winnerId) ? raw.winnerId : null,
     success: typeof raw.success === 'boolean' ? raw.success : null,
     drawnAt: Number(raw.drawnAt) || 0,
-    ...(Number.isFinite(Number(raw.completedAt)) ? { completedAt: Number(raw.completedAt) } : {}),
+    ...(Number.isFinite(Number(raw.completedAt)) && raw.completedAt !== undefined && raw.completedAt !== null
+      ? { completedAt: Number(raw.completedAt) }
+      : {}),
+    ...(battles
+      ? {
+          drawnRank: (Number.isInteger(drawnRank) && drawnRank >= 1 && drawnRank <= 8
+            ? drawnRank
+            : battles[0].rank) as HorseChallenge['rank'],
+          battles,
+          achievedRank:
+            Number.isInteger(achievedRank) && achievedRank >= 1 && achievedRank <= 8
+              ? achievedRank
+              : null,
+          nextRank:
+            Number.isInteger(nextRank) && nextRank >= 1 && nextRank <= 8 ? nextRank : null,
+          climbComplete: raw.climbComplete === true,
+        }
+      : {}),
   };
 }
 
@@ -2274,6 +2543,7 @@ function isActionAudit(value: unknown): value is ActionAudit {
     isRecord(value) &&
     (value.type === 'ranking-confirmed' ||
       value.type === 'horse-draw' ||
+      value.type === 'horse-climb' ||
       value.type === 'finalized' ||
       value.type === 'awards') &&
     Number.isFinite(Number(value.at))

@@ -33,6 +33,10 @@ test('mandatory rules cannot be dismissed and all nine confirmations unlock the 
     await expect(dialog).toContainText('點數牌');
     await expect(dialog).toContainText('5 × 2 = 10');
     await expect(dialog).toContainText('第 5 名');
+    await expect(dialog).toContainText('不能見好就收');
+    await expect(dialog).toContainText('被挑戰者才收到通知');
+    await expect(dialog).toContainText('四組初賽全部結束後');
+    await expect(dialog).toContainText('知道結果了');
     await participant.screenshot({ path: 'tmp/qa/game-rules-desktop.png', fullPage: true });
     await dialog.getByRole('button', { name: '我了解，準備開戰', exact: true }).click();
     await expect(dialog).toBeHidden();
@@ -49,11 +53,23 @@ test('mandatory rules cannot be dismissed and all nine confirmations unlock the 
 });
 
 test('mandatory mobile gameplay instructions remain readable and the confirmation is reachable', async ({ page }) => {
-  await page.setViewportSize({ width: 320, height: 900 });
+  await page.setViewportSize({ width: 320, height: 568 });
   await seedRules(page, { role: 'participant', participantId: 'brian', displayName: 'Brian' });
   const dialog = page.getByRole('dialog', { name: '遊戲玩法' });
   await expect(dialog).toBeVisible();
-  await dialog.getByRole('button', { name: '我了解，準備開戰', exact: true }).scrollIntoViewIfNeeded();
+  // The whole dialog must sit inside the visible viewport: the eyebrow at the
+  // top is not clipped and the sticky acknowledgement stays reachable.
+  const dialogBox = await dialog.boundingBox();
+  const eyebrowBox = await dialog.locator('.modal__eyebrow').boundingBox();
+  const ackBox = await dialog.getByRole('button', { name: '我了解，準備開戰', exact: true }).boundingBox();
+  expect(dialogBox).not.toBeNull();
+  expect(eyebrowBox).not.toBeNull();
+  expect(ackBox).not.toBeNull();
+  expect(dialogBox!.y).toBeGreaterThanOrEqual(0);
+  expect(dialogBox!.y + dialogBox!.height).toBeLessThanOrEqual(568);
+  expect(eyebrowBox!.y).toBeGreaterThanOrEqual(0);
+  expect(ackBox!.y).toBeGreaterThanOrEqual(0);
+  expect(ackBox!.y + ackBox!.height).toBeLessThanOrEqual(568);
   const layout = await dialog.evaluate(element => ({ viewport: innerWidth, scroll: document.documentElement.scrollWidth, left: element.getBoundingClientRect().left, right: element.getBoundingClientRect().right }));
   expect(layout.scroll).toBeLessThanOrEqual(layout.viewport + 1);
   expect(layout.left).toBeGreaterThanOrEqual(0);

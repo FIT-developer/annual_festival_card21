@@ -9,7 +9,7 @@ import type { Competition } from '../../shared/competition';
 import { PARTICIPANTS, type ParticipantId, type Session } from '../../shared/domain';
 import type { GameClient } from '../services/game-client';
 import type { HorseOutcome } from '../../shared/online-game';
-import { CardBack } from './OnlineMatch';
+import { CardBack, logoSrc } from './OnlineMatch';
 import { usePrefersReducedMotion } from './animation';
 import '../online-horse.css';
 
@@ -568,6 +568,9 @@ export function OnlineHorseDraw({
                 className="oh-face oh-face--back"
                 data-horse-back
                 aria-hidden={visualFlipProgress > 0.5}
+                style={
+                  visualFlipProgress > 0.5 ? { visibility: 'hidden' as const } : undefined
+                }
               >
                 <CardBack label="公司標誌牌背" />
               </div>
@@ -575,8 +578,12 @@ export function OnlineHorseDraw({
                 className="oh-face oh-face--front"
                 data-horse-front
                 aria-hidden={visualFlipProgress <= 0.5}
+                style={
+                  visualFlipProgress <= 0.5 ? { visibility: 'hidden' as const } : undefined
+                }
               >
                 <div className="oh-card-front" role="img" aria-label={cardLabel(frontRank, Boolean(frontRank) && revealComplete)}>
+                  <img className="oh-card-watermark" src={logoSrc()} alt="" aria-hidden="true" />
                   <span className="oh-card-corner" aria-hidden="true">{frontRank ? rankLabel(frontRank) : '？'}<br />♠</span>
                   <div className="oh-card-center" aria-hidden="true"><strong>{frontRank ? rankLabel(frontRank) : '？'}</strong><span>♠</span></div>
                   <span className="oh-card-corner oh-card-corner--bottom" aria-hidden="true">{frontRank ? rankLabel(frontRank) : '？'}<br />♠</span>

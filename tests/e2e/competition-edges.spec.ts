@@ -62,7 +62,7 @@ test.describe('online card edge flows', () => {
         participantId: targetId,
         displayName: targetId,
       });
-      await expect(host.locator('[data-horse-result]')).toContainText('失敗第 5 名');
+      await expect(host.locator('[data-horse-result]')).toContainText('輸了排第 5 名');
       await host.locator('[data-deal-round]').click();
       await Promise.all([waitForDealFinished(horse), waitForDealFinished(target)]);
       await Promise.all([
@@ -143,6 +143,10 @@ test.describe('online card edge flows', () => {
     browser,
   }) => {
     const fixture = horseDrawFixture('e2e-online-horse-final-ranking');
+    // Card index 2 draws rank 1, so winning this battle tops the climb and
+    // finalizes; winning a lower rank would force another challenge.
+    fixture.online.privateHorseDeck = [2, 3, 1, 4, 5, 6, 7, 8];
+    fixture.competition = projectCompetition(fixture.online);
     const drawId = fixture.event.draw!.id;
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
     const host = await context.newPage();

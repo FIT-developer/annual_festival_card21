@@ -15,6 +15,7 @@ import {
   UsersRound,
 } from 'lucide-react';
 import {
+  horseClimbState,
   pendingResultMatch,
   resultAckCount,
   type Competition,
@@ -236,7 +237,7 @@ function errorMessage(error: unknown, fallback: string) {
   return error instanceof Error && error.message ? error.message : fallback;
 }
 
-function logoSrc() {
+export function logoSrc() {
   return `${import.meta.env.BASE_URL}assets/company-logo.svg`;
 }
 
@@ -595,9 +596,24 @@ export function OnlineMatch({
           <MascotSprite group="dark_horse" small />
           <span>
             <b>黑馬挑戰模式</b>・沿用同一套線上發牌與計分規則。
+            {competition.horseChallenge?.battles ? (
+              <small data-horse-climb-progress>
+                {' '}
+                贏了必須繼續往上挑戰，直到輸掉或打到第 1 名。
+              </small>
+            ) : null}
+            {playerId &&
+            competition.horseChallenge &&
+            playerId === competition.horseChallenge.targetId &&
+            match.status === 'ACTIVE' ? (
+              <b data-horse-climb-notice role="alert">
+                {' '}
+                你被黑馬指名挑戰第 {competition.horseChallenge.rank} 名，請準備參戰！
+              </b>
+            ) : null}
           </span>
           {competition.horseChallenge ? (
-            <HorseChallengeResult challenge={competition.horseChallenge} />
+            <HorseChallengeResult competition={competition} />
           ) : null}
         </div>
       ) : match.type === 'tiebreak' ? (
@@ -654,6 +670,7 @@ export function OnlineMatch({
 
           {awaitingResultAck && ackBarVisible ? (
             <ResultAckBar
+              competition={competition}
               match={match}
               ackCount={ackCount}
               bothAcked={bothAcked}
@@ -1124,11 +1141,9 @@ function ObserverHandState({
   );
 }
 
-function HorseChallengeResult({
-  challenge,
-}: {
-  challenge: NonNullable<Competition['horseChallenge']>;
-}) {
+function HorseChallengeResult({ competition }: { competition: Competition }) {
+  const challenge = competition.horseChallenge!;
+  const climb = horseClimbState(competition);
   const targetName = participantName(challenge.targetId);
   const time = Number.isFinite(challenge.drawnAt)
     ? new Date(challenge.drawnAt).toLocaleTimeString('zh-TW', {
@@ -1137,18 +1152,35 @@ function HorseChallengeResult({
         second: '2-digit',
       })
     : '時間已確認';
+  const drawnRank = climb?.drawnRank ?? challenge.rank;
+  let headline: string;
+  let detail: string;
+  if (!climb || climb.legacy) {
+    headline = `已公開抽牌：第 ${horseRankLabel(challenge.rank)} 名`;
+    detail = `勝利第 ${challenge.rank} 名・失敗第 ${challenge.rank + 1} 名`;
+  } else if (challenge.result === 'success' && climb.nextRank) {
+    headline = `黑馬連勝中・暫定第 ${climb.achievedRank} 名`;
+    detail = `抽到第 ${drawnRank} 名・已贏 ${climb.wins} 場・必須繼續挑戰第 ${climb.nextRank} 名`;
+  } else if (climb.complete && climb.finalRank) {
+    headline = `黑馬挑戰結束・第 ${climb.finalRank} 名`;
+    detail = `抽到第 ${drawnRank} 名・共贏 ${climb.wins} 場・等待主持人確認最終排名`;
+  } else {
+    headline = `正在挑戰第 ${challenge.rank} 名・${targetName}`;
+    detail =
+      climb.achievedRank !== null
+        ? `抽到第 ${drawnRank} 名・已贏 ${climb.wins} 場・暫定第 ${climb.achievedRank} 名，贏了繼續往上`
+        : `抽到第 ${drawnRank} 名・贏了繼續往上挑戰，輸了排第 ${challenge.rank + 1} 名`;
+  }
   return (
     <div className="oc-horse-result" data-horse-result>
       <CardFace
-        card={{ rank: horseRankLabel(challenge.rank) as Card['rank'], suit: 'spades' }}
+        card={{ rank: horseRankLabel(drawnRank) as Card['rank'], suit: 'spades' }}
         className="oc-horse-card-face"
-        label={`黑馬抽中第 ${challenge.rank} 名`}
+        label={`黑馬抽中第 ${drawnRank} 名`}
       />
       <span>
-        <b>已公開抽牌：第 {horseRankLabel(challenge.rank)} 名</b>
-        <small>
-          勝利第 {challenge.rank} 名・失敗第 {challenge.rank + 1} 名
-        </small>
+        <b>{headline}</b>
+        <small>{detail}</small>
         <small>
           第 {challenge.cardIndex === undefined ? '—' : challenge.cardIndex + 1} 張・挑戰{' '}
           {targetName}・{time}
@@ -1349,6 +1381,7 @@ function PublicHistory({
 }
 
 function ResultAckBar({
+  competition,
   match,
   ackCount,
   bothAcked,
@@ -1360,6 +1393,7 @@ function ResultAckBar({
   onAcknowledge,
   onAdvance,
 }: {
+  competition: Competition;
   match: Match;
   ackCount: number;
   bothAcked: boolean;
@@ -1423,7 +1457,17 @@ function ResultAckBar({
               className="oc-button oc-button--primary"
               data-advance-result
               data-start-next={match.type === 'preliminary' || undefined}
-              data-finalize-rankings={match.type === 'horse' || undefined}
+              data-horse-climb-advance={
+                match.type === 'horse' &&
+                horseClimbState(competition)?.nextRank
+                  ? horseClimbState(competition)!.nextRank!
+                  : undefined
+              }
+              data-finalize-rankings={
+                match.type === 'horse' && !horseClimbState(competition)?.nextRank
+                  ? true
+                  : undefined
+              }
               disabled={busy || !bothAcked}
               onClick={() => onAdvance(false)}
               type="button"

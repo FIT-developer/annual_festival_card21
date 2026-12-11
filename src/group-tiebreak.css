@@ -971,3 +971,62 @@
 .group-tiebreak-live-grid > .group-tiebreak-player.is-owner {
   order: -1;
 }
+
+/* Mobile focus mode: hand first, complete button sticks to the bottom,
+   headings and bucket preview move after the live round. */
+@media (max-width: 768px) {
+  .group-tiebreak-stage {
+    display: flex;
+    flex-direction: column;
+    overflow: visible;
+    border-radius: 16px;
+    padding: 12px;
+  }
+  .group-tiebreak-stage__heading { display: none; }
+  .group-tiebreak-stage--selecting > .group-tiebreak-active { order: -1; }
+  .group-tiebreak-score-groups,
+  .group-tiebreak-active,
+  .group-tiebreak-ranking-preview { margin-top: 12px; padding: 12px; }
+  .group-tiebreak-stage--selecting > .group-tiebreak-score-groups { margin-top: 12px; }
+  .group-tiebreak-active { display: flex; flex-direction: column; }
+  .group-tiebreak-active > .group-tiebreak-live { order: -1; margin-top: 0; }
+  .group-tiebreak-active__heading { padding-bottom: 10px; }
+  .group-tiebreak-active__heading .group-tiebreak-eyebrow,
+  .group-tiebreak-active__heading p:last-child { display: none; }
+  .group-tiebreak-active__heading h3 {
+    overflow: hidden;
+    font-size: 16px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .group-tiebreak-host-controls { margin-top: 10px; }
+  .group-tiebreak-host-controls__actions .button {
+    position: sticky;
+    bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+    z-index: 30;
+    min-height: 52px;
+    box-shadow: 0 -8px 24px rgba(0, 87, 103, 0.18);
+  }
+  .group-tiebreak-buckets { margin-top: 12px; padding: 10px; }
+  .group-tiebreak-live { border-radius: 13px; padding: 11px; }
+  .group-tiebreak-live__heading { margin-bottom: 9px; }
+  .group-tiebreak-live__heading .group-tiebreak-eyebrow,
+  .group-tiebreak-live__heading p:last-child { display: none; }
+  .group-tiebreak-live__heading h3 { font-size: 16px; }
+  .group-tiebreak-player { padding: 10px; }
+  .group-tiebreak-player__heading { margin-bottom: 8px; }
+  .group-tiebreak-private-card .oc-card-face,
+  .group-tiebreak-private-card .oc-card-back { min-height: 96px; }
+  .group-tiebreak-choice-copy { font-size: 12px; }
+  .group-tiebreak-complete-row { margin-top: 9px; }
+  .group-tiebreak-complete-row .button {
+    position: sticky;
+    bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+    z-index: 30;
+    min-height: 52px;
+    box-shadow: 0 -8px 24px rgba(0, 87, 103, 0.2);
+  }
+  .group-tiebreak-deck-note, .group-tiebreak-waiting-note { margin-top: 9px; font-size: 12px; }
+  .group-tiebreak-public-round { padding: 11px; }
+  .group-tiebreak-confirm .button { min-height: 52px; }
+}

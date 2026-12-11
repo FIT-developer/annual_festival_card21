@@ -1101,7 +1101,7 @@ export function GroupTiebreakStage({
 
   return (
     <section
-      className={`group-tiebreak-stage${reducedMotion ? ' prefers-reduced-motion' : ''}`}
+      className={`group-tiebreak-stage${reducedMotion ? ' prefers-reduced-motion' : ''}${roundSelecting ? ' group-tiebreak-stage--selecting' : ''}`}
       data-group-tiebreak
       aria-label="全員同分加賽"
     >
