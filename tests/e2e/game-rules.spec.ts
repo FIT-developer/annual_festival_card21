@@ -37,6 +37,9 @@ test('mandatory rules cannot be dismissed and all nine confirmations unlock the 
     await expect(dialog).toContainText('被挑戰者才收到通知');
     await expect(dialog).toContainText('四組初賽全部結束後');
     await expect(dialog).toContainText('知道結果了');
+    await expect(dialog).toContainText('點數相同時，再比花色牌的花色');
+    await expect(dialog).toContainText('點數牌的花色不算、花色牌的點數不算');
+    await expect(dialog).toContainText('黑桃勝出');
     await participant.screenshot({ path: 'tmp/qa/game-rules-desktop.png', fullPage: true });
     await dialog.getByRole('button', { name: '我了解，準備開戰', exact: true }).click();
     await expect(dialog).toBeHidden();

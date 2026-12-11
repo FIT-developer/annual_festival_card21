@@ -1196,7 +1196,7 @@ export function GroupTiebreakStage({
             <p>依初賽分數整群進場；每人兩張私人手牌，全員完成才公開牌面與排序。</p>
           </div>
         </div>
-        <span className="group-tiebreak-stage__rule">點數 A=1～K=13・花色 ♠＞♥＞♦＞♣</span>
+        <span className="group-tiebreak-stage__rule">先比點數牌點數（A=1～K=13）；同點比花色牌的花色 ♠＞♥＞♦＞♣</span>
       </header>
 
       {error || handError ? (
@@ -1292,6 +1292,9 @@ export function GroupTiebreakStage({
             </span>
           </div>
 
+          <p className="group-tiebreak-rule-hint" data-tiebreak-rule-hint>
+            先比點數牌；同點比花色牌的花色 ♠＞♥＞♦＞♣（點數牌花色、花色牌點數都不算）
+          </p>
           {revealFirst ? <>          {publicRound ? (
             <div
               ref={publicRoundRef}

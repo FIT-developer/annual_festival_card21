@@ -164,6 +164,8 @@ test.describe('all-player group tiebreaks', () => {
         expect(JSON.stringify(selecting)).not.toContain('hands');
         expect(JSON.stringify(selecting)).not.toContain('choices');
         await expect(host.locator('[data-group-point]')).toHaveCount(0);
+        await expect(host.locator('[data-tiebreak-rule-hint]')).toBeVisible();
+        await expect(host.locator('[data-tiebreak-rule-hint]')).toContainText('同點比花色牌的花色');
 
         for (const playerId of players) {
           const playerPage = participantPages.get(playerId)!;
