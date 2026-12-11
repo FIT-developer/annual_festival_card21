@@ -83,23 +83,23 @@
   background: #f3faf2;
 }
 
+/* Wide cards span the full grid width but keep the same stacked layout as
+   every other card: heading row on top, body paragraphs full-width below.
+   (A two-column inner grid here squeezed the heading into a narrow rail
+   and wrapped the second paragraph underneath it.) */
 .game-rules-modal__card--wide {
   grid-column: 1 / -1;
-  display: grid;
-  grid-template-columns: minmax(150px, 0.42fr) minmax(0, 1fr);
-  align-items: start;
-  gap: 14px;
-}
-
-.game-rules-modal__card--wide .game-rules-modal__card-heading {
-  margin: 0;
 }
 
 .game-rules-modal__card--wide p {
-  margin: 2px 0 0;
+  margin: 0;
   color: var(--ink-soft);
   font-size: 14px;
   line-height: 1.75;
+}
+
+.game-rules-modal__card--wide p + p {
+  margin-top: 8px;
 }
 
 .game-rules-modal__card-heading {
@@ -325,14 +325,6 @@
 
   .game-rules-modal__grid {
     grid-template-columns: minmax(0, 1fr);
-  }
-
-  .game-rules-modal__card--wide {
-    display: block;
-  }
-
-  .game-rules-modal__card--wide .game-rules-modal__card-heading {
-    margin-bottom: 8px;
   }
 
   .game-rules-modal__footer {

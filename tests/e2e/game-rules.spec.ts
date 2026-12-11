@@ -76,3 +76,35 @@ test('mandatory mobile gameplay instructions remain readable and the confirmatio
   expect(layout.right).toBeLessThanOrEqual(layout.viewport);
   await page.screenshot({ path: 'tmp/qa/game-rules-320.png', fullPage: true });
 });
+
+test('every rules card uses the same stacked layout: heading on top, full-width body below', async ({ page }) => {
+  for (const viewport of [{ width: 1280, height: 1000 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport);
+    await seedRules(page, { role: 'participant', participantId: 'brian', displayName: 'Brian' });
+    const dialog = page.getByRole('dialog', { name: '遊戲玩法' });
+    await expect(dialog).toBeVisible();
+    const cards = await dialog.locator('.game-rules-modal__card').evaluateAll(elements => elements.map(card => {
+      const heading = card.querySelector('.game-rules-modal__card-heading')!.getBoundingClientRect();
+      const bodies = [...card.querySelectorAll(':scope > p, :scope > ul')].map(el => el.getBoundingClientRect());
+      const cardRect = card.getBoundingClientRect();
+      return {
+        headingWidth: heading.width,
+        cardWidth: cardRect.width,
+        headingBottom: heading.bottom,
+        bodyTops: bodies.map(rect => rect.top),
+        bodyWidths: bodies.map(rect => rect.width),
+      };
+    }));
+    expect(cards).toHaveLength(6);
+    for (const card of cards) {
+      // Heading is a full-width row, not a narrow side rail.
+      expect(card.headingWidth).toBeGreaterThan(card.cardWidth * 0.8);
+      // Every body block sits below the heading and spans the card width.
+      for (const [index, top] of card.bodyTops.entries()) {
+        expect(top).toBeGreaterThanOrEqual(card.headingBottom - 1);
+        expect(card.bodyWidths[index]).toBeGreaterThan(card.cardWidth * 0.8);
+      }
+    }
+    await page.evaluate(() => localStorage.clear());
+  }
+});
