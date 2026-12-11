@@ -13,7 +13,13 @@ import {
   type OnlineGame,
 } from '../../shared/online-game';
 import { type GroupId, type ParticipantId } from '../../shared/domain';
-import { card, deckWithPrefix, eventFixture, type DemoFixture } from './online-fixtures';
+import {
+  ackPendingResult,
+  card,
+  deckWithPrefix,
+  eventFixture,
+  type DemoFixture,
+} from './online-fixtures';
 
 type PreliminaryGroupId = Exclude<GroupId, 'dark_horse'>;
 const GROUPS: PreliminaryGroupId[] = ['bear', 'carp', 'plum', 'bubble_tea'];
@@ -136,7 +142,7 @@ function submitMatch(
       now + index + 1,
     );
   }
-  return next;
+  return ackPendingResult(next, now + rounds.length + 1);
 }
 
 export interface PreliminaryScoreSpec {
@@ -164,6 +170,8 @@ export function seededPreliminaryFixture(
       now + index * 100,
     );
   }
+  // Host advances past group four into the tiebreak stage.
+  competition = applyCompetitionCommand(competition, { type: 'start-next' }, now + 400);
   const online = createOnlineGame(competition);
   return { event, competition: projectCompetition(online), online };
 }
@@ -262,7 +270,8 @@ export function podiumFixture(drawId: string, now = Date.now()): DemoFixture {
     },
     now + 502,
   );
-  competition = applyCompetitionCommand(competition, { type: 'finalize' }, now + 503);
+  competition = ackPendingResult(competition, now + 503);
+  competition = applyCompetitionCommand(competition, { type: 'finalize' }, now + 504);
   const online = createOnlineGame(competition);
   return { event: seeded.event, competition: projectCompetition(online), online };
 }

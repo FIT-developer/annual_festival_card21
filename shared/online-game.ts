@@ -1,4 +1,5 @@
 import {
+  acknowledgeMatchResult as acknowledgeCompetitionResult,
   applyCompetitionCommand,
   groupTiebreakDealPlayers,
   normalizeCompetition,
@@ -1261,6 +1262,36 @@ export function confirmChoice(
 }
 
 /**
+ * Record one player's own "知道結果了" acknowledgement for a completed
+ * preliminary/horse match. The acknowledgement lives in the public
+ * competition projection so every device sees the n/2 progress; the private
+ * aggregate remains the CAS authority. Idempotent per player.
+ */
+export function acknowledgeMatchResult(
+  input: OnlineGame,
+  participantId: ParticipantId,
+  matchId: string,
+  now: number,
+): OnlineGame {
+  const state = copyForTransition(input);
+  const at = validateNow(now);
+  if (!isParticipantId(participantId)) fail('NOT_PARTICIPANT');
+  const beforeVersion = state.competition.version;
+  state.competition = acknowledgeCompetitionResult(
+    state.competition,
+    participantId,
+    matchId,
+    at,
+  );
+  if (state.competition.version !== beforeVersion) {
+    state.competition.updatedAt = at;
+    setCompetitionSummary(state);
+  }
+  assertOnlineBounds(state);
+  return state;
+}
+
+/**
  * Let the black-horse owner select one hidden rank from the private 1..8
  * deck.  Selection schedules the whole presentation on the server clock:
  * the card travels to the centre for HORSE_PICK_DELAY_MS, then flips slowly
@@ -1601,7 +1632,10 @@ export function applyHostCommand(
   } else {
     if (command.type === 'confirm-ranking' && state.competition.status === 'HORSE_DRAW')
       ensureHorseDeck(state, randomBytes);
-    if (command.type === 'confirm-ranking' && state.competition.status === 'HORSE_DRAW') {
+    if (
+      (command.type === 'confirm-ranking' && state.competition.status === 'HORSE_DRAW') ||
+      command.type === 'finalize'
+    ) {
       state.round = null;
       state.competition.onlineRound = null;
     } else setCompetitionSummary(state);

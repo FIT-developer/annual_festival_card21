@@ -140,6 +140,15 @@ export interface Match {
   requestLog: Record<string, string>;
   completedAt?: number;
   tiebreakScore?: number;
+  /**
+   * Public result-acknowledgement state for a completed preliminary/horse
+   * match. Each of the two players records their own "知道結果了" timestamp;
+   * the host may only advance once both are present (or by explicitly
+   * forcing). Absent on legacy records, which stay readable.
+   */
+  resultAck?: Partial<Record<ParticipantId, number>>;
+  /** When the host advanced past this match's result presentation. */
+  resultAdvancedAt?: number;
 }
 
 export interface HorseChallenge {
@@ -263,6 +272,8 @@ export interface Competition {
 
 export interface StartNextCommand {
   type: 'start-next';
+  /** Host override: advance even if a player has not acknowledged the result. */
+  force?: boolean;
 }
 export interface SubmitRoundCommand {
   type: 'submit-round';
@@ -300,6 +311,8 @@ export interface HorseDrawCommand {
 }
 export interface FinalizeCommand {
   type: 'finalize';
+  /** Host override: advance even if a player has not acknowledged the result. */
+  force?: boolean;
 }
 export interface AwardsCommand {
   type: 'awards';
@@ -347,6 +360,7 @@ export type CompetitionErrorCode =
   | 'HORSE_ALREADY_DRAWN'
   | 'HORSE_BATTLE_INCOMPLETE'
   | 'FINAL_RANKING_INVALID'
+  | 'RESULT_ACK_REQUIRED'
   | 'AWARDS_ALREADY_ISSUED'
   | 'DOCUMENT_TOO_LARGE';
 
@@ -653,6 +667,92 @@ function allPrelimComplete(competition: Competition): boolean {
   );
 }
 
+/** Whether all four preliminary groups have finished (tiebreak may begin). */
+export function isPreliminaryComplete(competition: Competition): boolean {
+  return allPrelimComplete(competition);
+}
+
+/** How many of the match's two players have acknowledged the result. */
+export function resultAckCount(match: Match): number {
+  return match.players.filter((id) => typeof match.resultAck?.[id] === 'number').length;
+}
+
+export function resultFullyAcknowledged(match: Match): boolean {
+  return resultAckCount(match) === match.players.length;
+}
+
+/**
+ * The completed preliminary/horse match whose result presentation is still
+ * waiting for both players to acknowledge and the host to advance, if any.
+ * A match stops being pending once the host advances past it
+ * (`resultAdvancedAt`) or once downstream play has clearly moved on (legacy
+ * records created before acknowledgement existed).
+ */
+export function pendingResultMatch(competition: Competition): Match | null {
+  const candidates = Object.values(competition.matches)
+    .filter(
+      (match) =>
+        (match.type === 'preliminary' || match.type === 'horse') &&
+        match.status === 'COMPLETED' &&
+        !match.resultAdvancedAt,
+    )
+    .sort((a, b) => b.sequence - a.sequence);
+  const latest = candidates[0];
+  if (!latest) return null;
+  if (competition.activeMatchId && competition.activeMatchId !== latest.id) return null;
+  if (latest.type === 'preliminary') {
+    // A later preliminary group already exists: the host moved on.
+    const laterPrelim = prelimMatches(competition).some(
+      (match) => match.sequence > latest.sequence,
+    );
+    if (laterPrelim) return null;
+    // Legacy records flip straight to TIEBREAK/HORSE_DRAW after group four;
+    // only the new flow (still PRELIMINARY) waits for acknowledgement.
+    if (allPrelimComplete(competition) && competition.status !== 'PRELIMINARY') return null;
+    if (competition.ranking || competition.horseChallenge) return null;
+  } else if (competition.status === 'FINALIZED' || competition.status === 'AWARDS') {
+    return null;
+  }
+  return latest;
+}
+
+/**
+ * Record one player's own result acknowledgement. Idempotent: a repeat
+ * acknowledgement returns the competition unchanged (no version bump).
+ */
+export function acknowledgeMatchResult(
+  input: Competition,
+  participantId: ParticipantId,
+  matchId: string,
+  at: number,
+): Competition {
+  const competition = normalizeCompetition(input);
+  if (!competition) fail('INVALID_STATE', '競賽資料不存在。');
+  const match = competition.matches[matchId];
+  if (!match) fail('MATCH_NOT_FOUND', `找不到比賽 ${matchId}。`);
+  if (match.type !== 'preliminary' && match.type !== 'horse')
+    fail('INVALID_STATE', '這場比賽不需要結果確認。');
+  if (match.status !== 'COMPLETED')
+    fail('INVALID_STATE', '比賽尚未結束，不能確認結果。');
+  if (!match.players.includes(participantId))
+    fail('INVALID_STATE', '只有本場兩位玩家可以確認結果。');
+  if (typeof match.resultAck?.[participantId] === 'number') return competition;
+  match.resultAck = { ...(match.resultAck ?? {}), [participantId]: at };
+  return bump(competition);
+}
+
+function assertResultAcknowledged(
+  competition: Competition,
+  match: Match | null,
+  force: boolean | undefined,
+): void {
+  if (!match || force || resultFullyAcknowledged(match)) return;
+  fail(
+    'RESULT_ACK_REQUIRED',
+    `等待雙方確認結果（${resultAckCount(match)}/2），主持人可強制推進。`,
+  );
+}
+
 function scoreMap(competition: Competition): Map<ParticipantId, number> {
   const scores = new Map<ParticipantId, number>();
   for (const participantData of PARTICIPANTS)
@@ -664,15 +764,21 @@ function scoreMap(competition: Competition): Map<ParticipantId, number> {
   return scores;
 }
 
-/** Return all eight preliminary players ordered by score, retaining ties in place. */
+/**
+ * Return all eight preliminary players ordered by score, retaining ties in
+ * place. Ties only count once all four preliminary groups have finished:
+ * before that, unplayed participants sit on a placeholder 0 and equal
+ * scores among finished groups are not yet tiebreak groups.
+ */
 export function rankings(competition: Competition): RankingEntry[] {
   const ordered = [...scoreMap(competition).entries()].sort((a, b) => b[1] - a[1]);
+  const prelimComplete = allPrelimComplete(competition);
   const result: RankingEntry[] = [];
   for (let index = 0; index < ordered.length; index += 1) {
     const [participantId, score] = ordered[index];
     const previous = ordered[index - 1]?.[1];
     const next = ordered[index + 1]?.[1];
-    const tied = previous === score || next === score;
+    const tied = prelimComplete && (previous === score || next === score);
     const rank = index === 0 || previous !== score ? index + 1 : result[index - 1].rank;
     result.push({
       participantId,
@@ -750,12 +856,21 @@ function setMatchCompletion(match: Match, at: number): void {
     match.winner = null;
     match.loser = null;
     delete match.completedAt;
+    delete match.resultAck;
+    delete match.resultAdvancedAt;
     return;
   }
   match.status = 'COMPLETED';
   match.winner = match.players[winnerIndex];
   match.loser = match.players[1 - winnerIndex];
   match.completedAt = at;
+  if (match.type === 'preliminary' || match.type === 'horse') {
+    // Enter the result-acknowledgement presentation. Existing
+    // acknowledgements survive a correction that keeps the match completed
+    // only when applyCorrection explicitly resets them.
+    match.resultAck = match.resultAck ?? {};
+    delete match.resultAdvancedAt;
+  }
 }
 
 function updateCompetitionAfterMatch(competition: Competition, match: Match, at: number): void {
@@ -771,7 +886,10 @@ function updateCompetitionAfterMatch(competition: Competition, match: Match, at:
   }
   competition.activeMatchId = null;
   if (match.type === 'preliminary')
-    competition.status = allPrelimComplete(competition) ? 'TIEBREAK' : 'PRELIMINARY';
+    // Stay in PRELIMINARY even after group four: the result presentation
+    // (both players acknowledge, then the host advances) owns the screen
+    // until applyStartNext flips the competition to TIEBREAK.
+    competition.status = 'PRELIMINARY';
   else if (match.type === 'tiebreak') competition.status = 'TIEBREAK';
   else {
     competition.status = 'HORSE_BATTLE';
@@ -785,10 +903,17 @@ function updateCompetitionAfterMatch(competition: Competition, match: Match, at:
   }
 }
 
-function applyStartNext(competition: Competition, at: number): Competition {
+function applyStartNext(
+  competition: Competition,
+  command: StartNextCommand,
+  at: number,
+): Competition {
   if (competition.status !== 'NOT_STARTED' && competition.status !== 'PRELIMINARY')
     fail('INVALID_STATE', '目前狀態不能開始下一組初賽。');
   ensureNoActiveMatch(competition);
+  const pending = pendingResultMatch(competition);
+  assertResultAcknowledged(competition, pending, command.force);
+  if (pending) pending.resultAdvancedAt = at;
   const nextGroup = PRELIMINARY_GROUPS.find(
     (group) => !competition.matches[matchIdForGroup(group)],
   );
@@ -1006,6 +1131,9 @@ function applyCorrection(
     candidate.horseChallenge.winnerId = null;
     delete candidate.horseChallenge.completedAt;
   }
+  // A corrected result is a new result: both players acknowledge again.
+  if (candidateMatch.status === 'COMPLETED') candidateMatch.resultAck = {};
+  delete candidateMatch.resultAdvancedAt;
   updateCompetitionAfterMatch(candidate, candidateMatch, at);
   return bump(candidate);
 }
@@ -1048,6 +1176,8 @@ function applyReshuffle(
 
 function tiedGroups(competition: Competition): Map<number, ParticipantId[]> {
   const grouped = new Map<number, ParticipantId[]>();
+  // Tiebreak groups only exist once all four preliminary groups finished.
+  if (!allPrelimComplete(competition)) return grouped;
   for (const entry of rankings(competition))
     grouped.set(entry.score, [...(grouped.get(entry.score) ?? []), entry.participantId]);
   return grouped;
@@ -1477,7 +1607,11 @@ function applyHorseDraw(
   return bump(competition);
 }
 
-function applyFinalize(competition: Competition, at: number): Competition {
+function applyFinalize(
+  competition: Competition,
+  command: FinalizeCommand,
+  at: number,
+): Competition {
   if (
     competition.status !== 'HORSE_BATTLE' ||
     !competition.ranking ||
@@ -1486,6 +1620,9 @@ function applyFinalize(competition: Competition, at: number): Competition {
     !competition.horseChallenge.result
   )
     fail('HORSE_BATTLE_INCOMPLETE', '黑馬對決尚未完成。');
+  const pending = pendingResultMatch(competition);
+  assertResultAcknowledged(competition, pending, command.force);
+  if (pending) pending.resultAdvancedAt = at;
   const { horseChallenge } = competition;
   const finalRanking = [...competition.ranking];
   if (horseChallenge.success) {
@@ -1568,6 +1705,12 @@ export function parseCompetitionCommand(value: unknown): CompetitionCommand {
   switch (command.type) {
     case 'start-next':
     case 'finalize':
+      if (command.force !== undefined && typeof command.force !== 'boolean')
+        fail('INVALID_COMMAND', '強制推進欄位錯誤。');
+      return {
+        type: command.type,
+        ...(command.force === true ? { force: true } : {}),
+      } as CompetitionCommand;
     case 'awards':
       return { type: command.type } as CompetitionCommand;
     case 'submit-round':
@@ -1784,6 +1927,21 @@ function normalizeMatch(id: string, raw: unknown): Match | null {
       : {}),
     ...(Number.isFinite(Number(value.tiebreakScore))
       ? { tiebreakScore: Number(value.tiebreakScore) }
+      : {}),
+    ...(isRecord(value.resultAck)
+      ? {
+          resultAck: Object.fromEntries(
+            Object.entries(value.resultAck).filter(
+              (entry): entry is [ParticipantId, number] =>
+                players.includes(entry[0] as ParticipantId) &&
+                typeof entry[1] === 'number' &&
+                Number.isFinite(entry[1]),
+            ),
+          ) as Partial<Record<ParticipantId, number>>,
+        }
+      : {}),
+    ...(Number.isFinite(Number(value.resultAdvancedAt))
+      ? { resultAdvancedAt: Number(value.resultAdvancedAt) }
       : {}),
   };
 }
@@ -2292,7 +2450,7 @@ export function applyCompetitionCommand(
   let result: Competition;
   switch (command.type) {
     case 'start-next':
-      result = applyStartNext(competition, at);
+      result = applyStartNext(competition, command, at);
       break;
     case 'submit-round':
       result = applySubmitRound(competition, command, at);
@@ -2316,7 +2474,7 @@ export function applyCompetitionCommand(
       result = applyHorseDraw(competition, command, at);
       break;
     case 'finalize':
-      result = applyFinalize(competition, at);
+      result = applyFinalize(competition, command, at);
       break;
     case 'awards':
       result = applyAwards(competition, at);

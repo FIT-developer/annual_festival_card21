@@ -51,6 +51,7 @@ class UnconfiguredClient implements GameClient {
   dealRound = async (): Promise<Competition> => { throw new Error('活動尚未開放。'); };
   getOwnHand = async (): Promise<OwnHand | null> => null;
   completeHand = this.dealRound;
+  acknowledgeMatchResult = this.dealRound;
   drawHorseCard = this.dealRound;
   confirmHorseChallenge = this.dealRound;
   getHorseOutcome = async (): Promise<HorseOutcome | null> => null;
@@ -507,6 +508,13 @@ class FirebaseGameClient implements GameClient {
   async completeHand(competition: Competition, roundId: string, pointIndex: 0 | 1): Promise<Competition> {
     const data = await this.request<{competition: unknown}>('/api/competition/choose', {
       drawId: competition.drawId, expectedRound: competition.eventRound, roundId, pointIndex,
+    });
+    return this.checkedCompetition(data.competition, competition);
+  }
+
+  async acknowledgeMatchResult(competition: Competition, matchId: string): Promise<Competition> {
+    const data = await this.request<{competition: unknown}>('/api/competition/match-ack', {
+      drawId: competition.drawId, expectedRound: competition.eventRound, matchId,
     });
     return this.checkedCompetition(data.competition, competition);
   }

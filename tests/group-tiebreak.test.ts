@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  acknowledgeMatchResult,
   applyCompetitionCommand,
   canConfirmRanking,
   createCompetition,
+  pendingResultMatch,
   resolvedRankingOrder,
   type Card,
   type Competition,
@@ -69,7 +71,12 @@ function preliminaries(): Competition {
       },
       index + 3,
     );
+    const pending = pendingResultMatch(competition)!;
+    for (const playerId of pending.players)
+      competition = acknowledgeMatchResult(competition, playerId, pending.id, index + 4);
   }
+  // Host advances past group four into the tiebreak stage.
+  competition = applyCompetitionCommand(competition, { type: 'start-next' }, 20);
   return competition;
 }
 

@@ -1,7 +1,9 @@
 import { expect, type Page } from '@playwright/test';
 import {
+  acknowledgeMatchResult,
   applyCompetitionCommand,
   createCompetition,
+  pendingResultMatch,
   type Card,
   type Competition,
   rankingOrder,
@@ -62,6 +64,16 @@ export function eventFixture(drawId: string, now = Date.now()): EventSnapshot {
     competitionId: drawId,
     updatedAt: now,
   };
+}
+
+/** Both players acknowledge the pending completed result, if any. */
+export function ackPendingResult(competition: Competition, now: number): Competition {
+  const pending = pendingResultMatch(competition);
+  if (!pending) return competition;
+  let next = competition;
+  for (const playerId of pending.players)
+    next = acknowledgeMatchResult(next, playerId, pending.id, now);
+  return next;
 }
 
 export function startedFixture(drawId: string, now = Date.now()): DemoFixture {
@@ -191,12 +203,49 @@ export function horseDrawFixture(drawId: string, now = Date.now()): DemoFixture 
         now + index * 10 + roundIndex + 2,
       );
     }
+    competition = ackPendingResult(competition, now + index * 10 + 9);
   }
+  competition = applyCompetitionCommand(competition, { type: 'start-next' }, now + 99);
   competition = applyCompetitionCommand(
     competition,
     { type: 'confirm-ranking', order: rankingOrder(competition) },
     now + 100,
   );
+  const online = createOnlineGame(competition);
+  return { event, competition: projectCompetition(online), online };
+}
+
+/**
+ * Seed `completedGroups` preliminary groups won 24-0 by player 0. Earlier
+ * groups are acknowledged and advanced past; the last completed group is
+ * left on its result presentation awaiting both players' acknowledgement.
+ */
+export function pendingResultFixture(
+  drawId: string,
+  completedGroups: 1 | 2 | 3 | 4,
+  now = Date.now(),
+): DemoFixture {
+  const event = eventFixture(drawId, now);
+  let competition = createCompetition(event, now);
+  for (let index = 0; index < completedGroups; index += 1) {
+    competition = applyCompetitionCommand(competition, { type: 'start-next' }, now + index * 10);
+    competition = applyCompetitionCommand(
+      competition,
+      {
+        type: 'submit-round',
+        matchId: competition.activeMatchId!,
+        roundNumber: 1,
+        cards: [
+          [card('K', 'spades'), card('2', 'hearts')],
+          [card('A', 'clubs'), card('3', 'diamonds')],
+        ],
+        requestId: `seed-${drawId}-pending-${index + 1}`,
+      },
+      now + index * 10 + 1,
+    );
+    if (index < completedGroups - 1)
+      competition = ackPendingResult(competition, now + index * 10 + 2);
+  }
   const online = createOnlineGame(competition);
   return { event, competition: projectCompetition(online), online };
 }
@@ -263,6 +312,15 @@ export async function chooseAndComplete(page: Page, index: 0 | 1) {
   await expect(page.locator('[data-complete-hand]')).toBeEnabled();
   await page.locator('[data-complete-hand]').click();
   await expect(page.locator('.oc-success')).toBeVisible();
+}
+
+/** Click this player's own "知道結果了" button in the bottom confirm bar. */
+export async function acknowledgeResult(page: Page) {
+  const button = page.locator('[data-result-ack]');
+  await expect(button).toBeVisible({ timeout: 10_000 });
+  await expect(button).toBeEnabled();
+  await button.click();
+  await expect(button).toBeDisabled();
 }
 
 export async function revealAndStartHorse(horse: Page, host: Page) {

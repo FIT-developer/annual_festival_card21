@@ -25,6 +25,7 @@ import type {
 import {
   canConfirmRanking as canConfirmRankingShared,
   groupTiebreakDealPlayers,
+  isPreliminaryComplete,
   rankings,
   resolvedRankingOrder as resolvedRankingOrderShared,
 } from '../../shared/competition';
@@ -145,6 +146,9 @@ function displayPair(pair: CardPair | undefined): string {
 }
 
 function groupEntries(competition: Competition): { score: number; players: ParticipantId[] }[] {
+  // Tiebreak groups form only after all four preliminary groups finish;
+  // equal scores (including unplayed placeholders) before that are not ties.
+  if (!isPreliminaryComplete(competition)) return [];
   const scoreMap = new Map<number, ParticipantId[]>();
   const entries = rankings(competition);
   for (const entry of entries) {

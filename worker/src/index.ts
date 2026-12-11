@@ -8,6 +8,7 @@ import {
   type CompetitionCommand,
 } from '../../shared/competition';
 import {
+  acknowledgeMatchResult as acknowledgeOnlineMatchResult,
   applyHostCommand as applyOnlineHostCommand,
   confirmChoice as confirmOnlineChoice,
   createOnlineGame,
@@ -1350,6 +1351,37 @@ class AnnualFestivalService {
     return makeResponse({ competition: projectCompetition(result.game), serverTime: this.serverTime() }, 200, request, this.env);
   }
 
+  private async competitionMatchAck(request: Request): Promise<Response> {
+    const { session } = await this.authenticate(request);
+    if (session.role !== 'participant' || !session.participantId)
+      throw new ApiError('FORBIDDEN', '只有本場玩家可以確認結果。', 403);
+    const body = await readJsonBody(request);
+    const drawId = body.drawId;
+    if (typeof drawId !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(drawId))
+      throw new ApiError('BAD_REQUEST', '請提供有效的分組識別碼。', 400);
+    if (!Number.isInteger(body.expectedRound) || (body.expectedRound as number) < 1)
+      throw new ApiError('BAD_REQUEST', '請提供活動輪次。', 400);
+    if (typeof body.matchId !== 'string' || !/^[A-Za-z0-9:_-]{1,160}$/.test(body.matchId))
+      throw new ApiError('BAD_REQUEST', '請提供有效的比賽識別碼。', 400);
+    const event = (await this.eventRead()).value;
+    this.assertDrawAndRound(event, drawId, body.expectedRound);
+    if (event.competitionId !== drawId)
+      throw new ApiError('NOT_READY', '請先建立本輪競賽。', 409);
+    await this.ensureOnlineGame(drawId, event);
+    const result = await this.mutateOnlineGame(
+      drawId,
+      event,
+      (game) => acknowledgeOnlineMatchResult(
+        game,
+        session.participantId!,
+        body.matchId as string,
+        this.serverTime(),
+      ),
+    );
+    await this.publishProjectionBestEffort(result.game);
+    return makeResponse({ competition: projectCompetition(result.game), serverTime: this.serverTime() }, 200, request, this.env);
+  }
+
   private async competitionHorseCard(request: Request): Promise<Response> {
     const { session } = await this.authenticate(request);
     if (session.role !== 'participant' || !session.participantId)
@@ -1512,12 +1544,13 @@ class AnnualFestivalService {
       if (url.pathname === '/api/competition/deal' && request.method === 'POST') return await this.competitionDeal(request);
       if (url.pathname === '/api/competition/hand' && request.method === 'GET') return await this.competitionHand(request);
       if (url.pathname === '/api/competition/choose' && request.method === 'POST') return await this.competitionChoose(request);
+      if (url.pathname === '/api/competition/match-ack' && request.method === 'POST') return await this.competitionMatchAck(request);
       if (url.pathname === '/api/competition/horse-card' && request.method === 'POST') return await this.competitionHorseCard(request);
       if (url.pathname === '/api/competition/horse-reveal' && request.method === 'POST') return await this.competitionHorseTransition(request, 'reveal');
       if (url.pathname === '/api/competition/horse-confirm' && request.method === 'POST') return await this.competitionHorseTransition(request, 'confirm');
       if (url.pathname === '/api/competition/horse-outcome' && request.method === 'GET') return await this.competitionHorseOutcome(request);
       if (url.pathname === '/api/competition/horse-start' && request.method === 'POST') return await this.competitionHorseTransition(request, 'start');
-      const knownPath = ['/api/auth/participant', '/api/auth/host', '/api/session', '/api/event/status', '/api/event/check-in', '/api/event/draw', '/api/event/reset', '/api/event/new', '/api/event/rules', '/api/competition/status', '/api/competition/start', '/api/competition/command', '/api/competition/deal', '/api/competition/hand', '/api/competition/choose', '/api/competition/horse-card', '/api/competition/horse-reveal', '/api/competition/horse-confirm', '/api/competition/horse-outcome', '/api/competition/horse-start'].includes(url.pathname);
+      const knownPath = ['/api/auth/participant', '/api/auth/host', '/api/session', '/api/event/status', '/api/event/check-in', '/api/event/draw', '/api/event/reset', '/api/event/new', '/api/event/rules', '/api/competition/status', '/api/competition/start', '/api/competition/command', '/api/competition/deal', '/api/competition/hand', '/api/competition/choose', '/api/competition/match-ack', '/api/competition/horse-card', '/api/competition/horse-reveal', '/api/competition/horse-confirm', '/api/competition/horse-outcome', '/api/competition/horse-start'].includes(url.pathname);
       if (knownPath) return errorResponse(new ApiError('METHOD_NOT_ALLOWED', '此方法不被支援。', 405), request, this.env);
       return errorResponse(new ApiError('NOT_FOUND', '找不到要求的路徑。', 404), request, this.env);
     } catch (error) {

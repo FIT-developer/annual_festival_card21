@@ -16,6 +16,7 @@ import {
 import type { EventSnapshot, GroupId, ParticipantId, Session } from '../../shared/domain';
 import { PARTICIPANTS } from '../../shared/domain';
 import {
+  pendingResultMatch,
   type Card,
   type Competition,
   type CompetitionCommand,
@@ -180,7 +181,10 @@ export function CompetitionPanel({
   const send = (command: CompetitionCommand) => {
     if (host && !busy) void run(() => onCommand(command));
   };
-  const nextMatch = () => send({ type: 'start-next' });
+  const nextMatch = (force = false) =>
+    send({ type: 'start-next', ...(force ? { force: true } : {}) });
+  const finalize = (force = false) =>
+    send({ type: 'finalize', ...(force ? { force: true } : {}) });
   const start = () => {
     if (host && revealed && !busy) void run(onStart);
   };
@@ -198,10 +202,29 @@ export function CompetitionPanel({
   // this status until the host explicitly starts the battle, so a race match
   // cannot unmount the synchronized card midway through its reveal.
   const horseBattleStarted = competition.status === 'HORSE_BATTLE';
+  // A completed preliminary/horse match holds the reveal screen until both
+  // players acknowledge and the host advances. Tiebreak UI additionally
+  // requires all four preliminary groups to be finished, whatever a stale
+  // or legacy status value says.
+  const pendingResult = pendingResultMatch(competition);
+  const prelimComplete = completedPreliminary === 4;
   const showMatch =
     competition.status === 'PRELIMINARY' ||
     horseBattleStarted ||
-    (competition.status === 'TIEBREAK' && match?.status === 'ACTIVE');
+    Boolean(pendingResult) ||
+    (competition.status === 'TIEBREAK' && prelimComplete && match?.status === 'ACTIVE');
+  const showTiebreakStage =
+    competition.status === 'TIEBREAK' &&
+    prelimComplete &&
+    !pendingResult &&
+    match?.status !== 'ACTIVE';
+  const advanceLabel =
+    match?.type === 'horse'
+      ? '確認最終排名'
+      : prelimComplete
+        ? '前往同分加賽'
+        : '開始下一組初賽';
+  const onAdvance = match?.type === 'horse' ? finalize : nextMatch;
   return (
     <section
       className="competition-panel panel-card"
@@ -209,24 +232,29 @@ export function CompetitionPanel({
       aria-label="決戰 21 點競賽"
     >
       <PanelHeading
-        status={competition.status}
-        match={competition.status === 'TIEBREAK' ? activeMatch(competition) : match}
+        status={
+          competition.status === 'TIEBREAK' && !prelimComplete
+            ? 'PRELIMINARY'
+            : competition.status
+        }
+        match={showTiebreakStage ? activeMatch(competition) : match}
         completed={completedPreliminary}
       />
       {shownError ? <PanelError message={shownError} /> : null}
       {competition.status === 'NOT_STARTED' ? (
-        <StartCard host={host} busy={busy} revealed={revealed} created onStart={nextMatch} />
+        <StartCard host={host} busy={busy} revealed={revealed} created onStart={() => nextMatch()} />
       ) : null}
       {showMatch ? (
         <OnlineMatch
           competition={competition}
           session={session}
           client={client}
-          onNext={nextMatch}
+          onAdvance={onAdvance}
+          advanceLabel={advanceLabel}
           busy={busy}
         />
       ) : null}
-      {competition.status === 'TIEBREAK' && match?.status !== 'ACTIVE' ? (
+      {showTiebreakStage ? (
         <GroupTiebreakStage
           competition={competition}
           session={session}
@@ -248,7 +276,7 @@ export function CompetitionPanel({
               ? competition.horseChallenge.rank + (competition.horseChallenge.success ? 0 : 1)
               : undefined
           }
-          onFinalize={() => send({ type: 'finalize' })}
+          onFinalize={pendingResult ? undefined : () => finalize()}
         />
       ) : null}
       {competition.status === 'FINALIZED' || competition.status === 'AWARDS' ? (
@@ -269,7 +297,7 @@ export function CompetitionPanel({
           />
         </>
       ) : null}
-      {competition.status === 'TIEBREAK' && match?.status === 'COMPLETED' && players ? (
+      {showTiebreakStage && match?.status === 'COMPLETED' && players ? (
         <details className="competition-latest-result" open>
           <summary>
             最近完成：{players[0].name} {match.totals[0]} 分・{players[1].name} {match.totals[1]} 分
@@ -279,12 +307,12 @@ export function CompetitionPanel({
       ) : null}
       <CompletedMatches
         competition={competition}
-        currentId={showMatch || competition.status === 'TIEBREAK' ? match?.id : undefined}
+        currentId={showMatch || showTiebreakStage ? match?.id : undefined}
       />
-      {competition.status !== 'TIEBREAK' ? (
+      {!showTiebreakStage ? (
         <CompletedGroupTiebreaks competition={competition} />
       ) : null}
-      <RulesCard tiebreak={competition.status === 'TIEBREAK'} />
+      <RulesCard tiebreak={showTiebreakStage} />
     </section>
   );
 }
@@ -509,7 +537,8 @@ function FinalizeCard({
   busy: boolean;
   horseBattle?: boolean;
   horsePlacement?: number;
-  onFinalize: () => void;
+  /** Omitted while the result-acknowledgement bar owns the advance action. */
+  onFinalize?: () => void;
 }) {
   return (
     <div className="competition-finalize-card">
@@ -524,7 +553,7 @@ function FinalizeCard({
           </span>
         </div>
       </div>
-      {host ? (
+      {host && onFinalize ? (
         <button
           className="button button--primary"
           data-finalize-rankings
@@ -536,7 +565,7 @@ function FinalizeCard({
         </button>
       ) : (
         <span className="competition-note">
-          <Clock3 size={14} /> 等待主持人確認
+          <Clock3 size={14} /> {onFinalize ? '等待主持人確認' : '雙方確認結果後，主持人將確認最終排名'}
         </span>
       )}
     </div>

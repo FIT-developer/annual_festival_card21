@@ -1,6 +1,6 @@
 import { checkedInCount, DRAW_DURATION_MS, DRAW_SLOTS, GAME_RULES_VERSION, initialEvent, PARTICIPANTS, rulesReadCount, visiblePhase, type EventSnapshot, type GroupId, type ParticipantId, type Role, type Session } from '../../shared/domain';
 import { createCompetition, normalizeCompetition, type Competition, type CompetitionCommand } from '../../shared/competition';
-import { applyHostCommand, createOnlineGame, normalizeOnlineGame, projectCompetition, dealRound as dealOnlineRound, confirmChoice, drawHorseCard as drawOnlineHorseCard, getOwnHand as selectOwnHand, type OnlineGame, type OwnHand } from '../../shared/online-game';
+import { acknowledgeMatchResult, applyHostCommand, createOnlineGame, normalizeOnlineGame, projectCompetition, dealRound as dealOnlineRound, confirmChoice, drawHorseCard as drawOnlineHorseCard, getOwnHand as selectOwnHand, type OnlineGame, type OwnHand } from '../../shared/online-game';
 import { revealHorseCard as revealOnlineHorseCard, confirmHorseChallenge as confirmOnlineHorseChallenge, getHorseOutcome as selectHorseOutcome, startHorseBattle as startOnlineHorseBattle, advanceHorseReveal, type HorseOutcome } from '../../shared/online-game';
 import type { GameClient } from './game-client';
 
@@ -352,6 +352,17 @@ export class DemoGameClient implements GameClient {
       if (!published) throw new Error('目前沒有可完成的對決。');
       const current = this.ensureOnline(published);
       return this.saveOnline(confirmChoice(current,this.session.participantId,roundId,pointIndex,Date.now()));
+    });
+  }
+
+  async acknowledgeMatchResult(competition: Competition, matchId: string): Promise<Competition> {
+    return this.withMutationLock(() => {
+      if (this.session?.role !== 'participant' || !this.session.participantId) throw new Error('只有本場玩家可以確認結果。');
+      this.requireBinding(competition);
+      const published = this.readCompetition(competition.drawId);
+      if (!published) throw new Error('目前沒有可確認的對決。');
+      const current = this.ensureOnline(published);
+      return this.saveOnline(acknowledgeMatchResult(current, this.session.participantId, matchId, Date.now()));
     });
   }
 

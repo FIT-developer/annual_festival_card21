@@ -25,6 +25,8 @@ export interface GameClient {
   dealRound(competition: Competition, requestId: string): Promise<Competition>;
   getOwnHand(drawId: string): Promise<OwnHand | null>;
   completeHand(competition: Competition, roundId: string, pointIndex: 0 | 1): Promise<Competition>;
+  /** Acknowledge the completed match result as one of its two players. */
+  acknowledgeMatchResult(competition: Competition, matchId: string): Promise<Competition>;
   drawHorseCard(competition: Competition, cardIndex: number, requestId: string): Promise<Competition>;
   confirmHorseChallenge(competition: Competition): Promise<Competition>;
   getHorseOutcome(drawId: string): Promise<HorseOutcome | null>;

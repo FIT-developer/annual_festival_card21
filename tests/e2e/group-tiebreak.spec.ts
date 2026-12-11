@@ -123,7 +123,21 @@ async function completeGroupPlayer(page: Page, pointIndex: 0 | 1 = 0) {
   await page.locator(`[data-group-point="${pointIndex}"]`).click();
   await expect(page.locator('[data-group-complete]')).toBeEnabled();
   await page.locator('[data-group-complete]').click();
-  await expect(page.locator('[data-group-tiebreak]')).toContainText(/已完成|已鎖定|等待/);
+  // Wait for this player's own submission to register.  Generic text such as
+  // 等待/已鎖定 already exists on the stage before submitting, so it cannot
+  // prove the async demo mutation (Web Lock + localStorage write) finished.
+  // The last player to complete reveals the round instead, which removes the
+  // complete button, so accept the public round as the submitted signal too.
+  await expect
+    .poll(async () => {
+      const submitted = await page
+        .locator('[data-group-complete]')
+        .filter({ hasText: '已完成選牌' })
+        .count();
+      const revealed = await page.locator('[data-group-public-round]').count();
+      return submitted + revealed;
+    })
+    .toBeGreaterThan(0);
 }
 
 test.describe('all-player group tiebreaks', () => {
@@ -162,6 +176,14 @@ test.describe('all-player group tiebreaks', () => {
         // only readiness/timing, while each submitted choice remains private.
         for (const playerId of players.slice(0, -1))
           await completeGroupPlayer(participantPages.get(playerId)!);
+        // Submissions land in shared demo storage asynchronously; poll the
+        // public projection until every submitted player shows as ready.
+        await expect
+          .poll(
+            async () =>
+              Object.keys((await readCompetition(host, drawId)).onlineRound?.ready ?? {}).length,
+          )
+          .toBe(size - 1);
         const partial = await readCompetition(host, drawId);
         expect(partial.onlineRound?.phase).toBe('SELECTING');
         expect(Object.keys(partial.onlineRound?.ready ?? {})).toHaveLength(size - 1);

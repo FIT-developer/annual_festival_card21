@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  acknowledgeMatchResult,
   applyCompetitionCommand,
   CompetitionError,
   createCompetition,
   normalizeCompetition,
   parseCompetitionCommand,
+  pendingResultMatch,
   rankings,
   recordGroupTiebreakRound,
   scoreCards,
@@ -66,6 +68,18 @@ function command(
   value: CompetitionCommand,
   now = competition.updatedAt + 1,
 ): Competition {
+  // Model the real flow: both players acknowledge a completed result
+  // before the host advances (unless a test explicitly forces).
+  if (
+    (value.type === 'start-next' || value.type === 'finalize') &&
+    !value.force
+  ) {
+    const pending = pendingResultMatch(competition);
+    if (pending) {
+      for (const playerId of pending.players)
+        competition = acknowledgeMatchResult(competition, playerId, pending.id, now);
+    }
+  }
   return applyCompetitionCommand(competition, value, now);
 }
 
@@ -90,6 +104,8 @@ function startAndWinAllPreliminaries(): Competition {
     competition = command(competition, { type: 'start-next' });
     competition = submit(competition, winningCards(), `prelim-${index}`);
   }
+  // Both players acknowledge group four, then the host advances to TIEBREAK.
+  competition = command(competition, { type: 'start-next' });
   return competition;
 }
 
@@ -243,6 +259,10 @@ describe('competition lifecycle, retries, corrections, and normalization', () =>
       expect(competition.activeMatchId).toBe(`preliminary:${group}`);
       competition = submit(competition, winningCards(), `start-${group}`);
     }
+    // Group four holds the result presentation until both players
+    // acknowledge and the host advances into the tiebreak stage.
+    expect(competition.status).toBe('PRELIMINARY');
+    competition = command(competition, { type: 'start-next' });
     expect(competition.status).toBe('TIEBREAK');
     expect(Object.keys(competition.matches)).toEqual([
       'preliminary:bear',

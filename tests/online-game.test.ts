@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  acknowledgeMatchResult,
   applyCompetitionCommand,
   createCompetition,
+  pendingResultMatch,
   recordGroupTiebreakRound,
   type Card,
   type Competition,
@@ -342,7 +344,11 @@ describe('online private aggregate', () => {
         },
         index + 3,
       );
+      const pending = pendingResultMatch(competition)!;
+      for (const playerId of pending.players)
+        competition = acknowledgeMatchResult(competition, playerId, pending.id, index + 4);
     }
+    competition = applyCompetitionCommand(competition, { type: 'start-next' }, 9);
     const groups: [number, ParticipantId[]][] = [
       [24, ['jacky', 'berlin', 'jimmy', 'yoro']],
       [0, ['brian', 'wei', 'jasmine', 'r2']],

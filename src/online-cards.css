@@ -1265,6 +1265,116 @@
   }
 }
 
+/* Result acknowledgement: a bottom bar, never a modal. The reveal screen
+   stays fully visible; the bar slides in after the victory notice. */
+.oc-online-match--ack-bar {
+  padding-bottom: 132px;
+}
+.oc-result-ack-bar {
+  position: fixed;
+  left: 50%;
+  bottom: 0;
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  width: min(880px, calc(100vw - 24px));
+  transform: translateX(-50%);
+  border: 1px solid var(--oc-line);
+  border-bottom: 0;
+  border-radius: 18px 18px 0 0;
+  padding: 14px 18px calc(14px + env(safe-area-inset-bottom));
+  background: #fffdf7;
+  color: var(--oc-ink);
+  box-shadow: 0 -12px 36px rgba(0, 87, 103, 0.18);
+  animation: oc-result-ack-slide-in 360ms ease-out;
+}
+@keyframes oc-result-ack-slide-in {
+  from {
+    transform: translate(-50%, 110%);
+  }
+  to {
+    transform: translate(-50%, 0);
+  }
+}
+.oc-result-ack-bar__summary {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+}
+.oc-result-ack-bar__summary b {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 16px;
+}
+.oc-result-ack-bar__players {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.oc-result-ack-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--oc-line);
+  border-radius: 999px;
+  padding: 3px 9px;
+  background: var(--oc-teal-soft);
+  color: var(--oc-muted);
+  font-size: 13px;
+  font-weight: 700;
+}
+.oc-result-ack-chip.is-acked {
+  background: #eaf6ed;
+  color: #39764f;
+}
+.oc-result-ack-bar__count {
+  color: var(--oc-muted);
+  font-size: 13px;
+  font-weight: 800;
+}
+.oc-result-ack-bar__actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+}
+.oc-result-ack-bar__actions .oc-button {
+  min-height: 48px;
+  padding: 0 18px;
+  font-size: 15px;
+}
+.oc-button--ghost {
+  border: 1px solid var(--oc-line);
+  background: transparent;
+  color: var(--oc-muted);
+}
+.oc-result-ack-bar__waiting {
+  color: var(--oc-muted);
+  font-size: 14px;
+  font-weight: 700;
+}
+@media (max-width: 760px) {
+  .oc-result-ack-bar {
+    width: 100vw;
+    border-left: 0;
+    border-right: 0;
+    border-radius: 16px 16px 0 0;
+    padding: 12px 14px calc(12px + env(safe-area-inset-bottom));
+  }
+  .oc-result-ack-bar__actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .oc-result-ack-bar__actions .oc-button {
+    min-height: 50px;
+    white-space: nowrap;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .oc-online-match *,
   .oc-online-match *::before,

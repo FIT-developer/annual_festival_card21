@@ -10,6 +10,7 @@ import {
   readCompetition,
   readOnline,
   waitForDealFinished,
+  acknowledgeResult,
   card,
   revealAndStartHorse,
 } from './online-fixtures';
@@ -73,6 +74,9 @@ test.describe('online card edge flows', () => {
         target.locator('[data-complete-hand]').click(),
       ]);
       await expect(host.locator('.competition-finalize-card')).toContainText('黑馬將排第 5 名');
+      await acknowledgeResult(horse);
+      await acknowledgeResult(target);
+      await expect(host.locator('[data-finalize-rankings]')).toBeEnabled();
       await host.locator('[data-finalize-rankings]').click();
       const expected = [...original];
       expected.splice(4, 0, 'winnie');
@@ -218,6 +222,10 @@ test.describe('online card edge flows', () => {
         .poll(async () => (await readCompetition(host, drawId)).matches[horseMatchId].status)
         .toBe('COMPLETED');
       await expect(host.locator('[data-finalize-rankings]')).toBeVisible();
+      await expect(host.locator('[data-finalize-rankings]')).toBeDisabled();
+      await acknowledgeResult(horse);
+      await acknowledgeResult(target);
+      await expect(host.locator('[data-finalize-rankings]')).toBeEnabled();
       await host.locator('[data-finalize-rankings]').click();
       await expect.poll(async () => (await readCompetition(host, drawId)).status).toBe('FINALIZED');
       await expect(host.locator('[data-final-ranking]')).toBeVisible();

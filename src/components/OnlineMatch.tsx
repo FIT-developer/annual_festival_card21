@@ -14,12 +14,14 @@ import {
   Trophy,
   UsersRound,
 } from 'lucide-react';
-import type {
-  Competition,
-  Card,
-  Match,
-  MatchRound,
-  OnlineRoundSummary,
+import {
+  pendingResultMatch,
+  resultAckCount,
+  type Competition,
+  type Card,
+  type Match,
+  type MatchRound,
+  type OnlineRoundSummary,
 } from '../../shared/competition';
 import type { GroupId, ParticipantId, Session } from '../../shared/domain';
 import { PARTICIPANTS } from '../../shared/domain';
@@ -33,9 +35,14 @@ export interface OnlineMatchProps {
   competition: Competition;
   session: Session;
   client: GameClient;
-  onNext: () => void;
+  /** Host advance past a completed result; force skips acknowledgement. */
+  onAdvance?: (force: boolean) => void;
+  advanceLabel?: string;
   busy?: boolean;
 }
+
+/** Let the reveal and victory notice land before the confirm bar slides in. */
+const RESULT_ACK_DELAY_MS = 1800;
 
 type OnlineRound = OnlineRoundSummary;
 
@@ -237,7 +244,8 @@ export function OnlineMatch({
   competition,
   session,
   client,
-  onNext,
+  onAdvance,
+  advanceLabel = '開始下一組初賽',
   busy = false,
 }: OnlineMatchProps) {
   const match = activeMatch(competition);
@@ -254,6 +262,8 @@ export function OnlineMatch({
     matchId: string;
     remaining: number;
   } | null>(null);
+  const [ackBarVisible, setAckBarVisible] = useState(false);
+  const [optimisticAck, setOptimisticAck] = useState(false);
   const handRequest = useRef(0);
   const currentRoundRef = useRef<OnlineRound | null>(onlineRound);
   const mountedRef = useRef(false);
@@ -330,9 +340,38 @@ export function OnlineMatch({
       !actionBusy &&
       !busy,
   );
-  const showNext = Boolean(
-    isHost && match && match.status === 'COMPLETED' && competition.status === 'PRELIMINARY',
+  const pendingResult = pendingResultMatch(competition);
+  const awaitingResultAck = Boolean(match && pendingResult?.id === match.id);
+  const ackCount = match ? resultAckCount(match) : 0;
+  const ownAcked = Boolean(
+    optimisticAck || (playerId && typeof match?.resultAck?.[playerId] === 'number'),
   );
+  const bothAcked = ackCount >= 2;
+  const matchCompletedAt = match?.completedAt;
+
+  useEffect(() => {
+    setOptimisticAck(false);
+    if (!awaitingResultAck || !match) {
+      setAckBarVisible(false);
+      return undefined;
+    }
+    // Delay from the server completion time, not from mount: a refresh or
+    // late arrival after the delay shows the bar immediately, while the
+    // reveal moment itself is never covered. Reduced motion only removes
+    // the slide-in animation (CSS), not this pacing delay.
+    const completedAt = matchCompletedAt;
+    const remaining =
+      typeof completedAt === 'number'
+        ? completedAt + RESULT_ACK_DELAY_MS - client.serverNow()
+        : 0;
+    if (remaining <= 0) {
+      setAckBarVisible(true);
+      return undefined;
+    }
+    setAckBarVisible(false);
+    const timer = window.setTimeout(() => setAckBarVisible(true), remaining);
+    return () => window.clearTimeout(timer);
+  }, [awaitingResultAck, client, matchCompletedAt, matchId]);
 
   const loadOwnHand = useCallback(async () => {
     if (!isOwner || !roundId || roundPhase !== 'SELECTING' || !matchId) return;
@@ -458,6 +497,23 @@ export function OnlineMatch({
     submitted,
   ]);
 
+  const acknowledgeResult = useCallback(async () => {
+    if (!match || !awaitingResultAck || !isOwner || ownAcked || busy || actionBusy) return;
+    setActionBusy(true);
+    setLocalError('');
+    setOptimisticAck(true);
+    try {
+      await client.acknowledgeMatchResult(competition, match.id);
+    } catch (error) {
+      if (mountedRef.current) {
+        setOptimisticAck(false);
+        setLocalError(errorMessage(error, '確認結果未成功，請稍後重試。'));
+      }
+    } finally {
+      if (mountedRef.current) setActionBusy(false);
+    }
+  }, [actionBusy, awaitingResultAck, busy, client, competition, isOwner, match, ownAcked]);
+
   const choosePoint = (index: 0 | 1) => {
     if (!handForRound || submitted || !handCardVisible(handForRound, index, now, reducedMotion))
       return;
@@ -491,7 +547,7 @@ export function OnlineMatch({
 
   return (
     <section
-      className={`oc-online-match${reducedMotion ? ' oc-online-match--reduced-motion' : ''}`}
+      className={`oc-online-match${reducedMotion ? ' oc-online-match--reduced-motion' : ''}${awaitingResultAck && ackBarVisible ? ' oc-online-match--ack-bar' : ''}`}
       data-online-match
       data-match-id={match.id}
       data-match-type={match.type}
@@ -596,17 +652,19 @@ export function OnlineMatch({
 
           {matchDone ? <CompletionNotice match={match} players={match.players} /> : null}
 
-          {showNext ? (
-            <button
-              className="oc-button oc-button--primary oc-next"
-              data-oc-next-group
-              data-start-next
-              disabled={busy || actionBusy}
-              onClick={onNext}
-              type="button"
-            >
-              {busy || actionBusy ? '切換中…' : '開始下一組初賽'}
-            </button>
+          {awaitingResultAck && ackBarVisible ? (
+            <ResultAckBar
+              match={match}
+              ackCount={ackCount}
+              bothAcked={bothAcked}
+              isHost={isHost}
+              isOwner={isOwner}
+              ownAcked={ownAcked}
+              advanceLabel={advanceLabel}
+              busy={busy || actionBusy}
+              onAcknowledge={() => void acknowledgeResult()}
+              onAdvance={onAdvance}
+            />
           ) : null}
         </div>
 
@@ -718,7 +776,7 @@ function DeckDisplay({
       </p>
       {completed ? (
         <p className="oc-readonly-note">
-          <Check size={14} /> 本場已完成，等待主持人進入下一組
+          <Check size={14} /> 本場已完成，等待雙方確認結果
         </p>
       ) : isHost && needsShuffle && !pendingRound ? (
         <button
@@ -1287,6 +1345,114 @@ function PublicHistory({
         ))}
       </div>
     </details>
+  );
+}
+
+function ResultAckBar({
+  match,
+  ackCount,
+  bothAcked,
+  isHost,
+  isOwner,
+  ownAcked,
+  advanceLabel,
+  busy,
+  onAcknowledge,
+  onAdvance,
+}: {
+  match: Match;
+  ackCount: number;
+  bothAcked: boolean;
+  isHost: boolean;
+  isOwner: boolean;
+  ownAcked: boolean;
+  advanceLabel: string;
+  busy: boolean;
+  onAcknowledge: () => void;
+  onAdvance?: (force: boolean) => void;
+}) {
+  const winner = match.winner ? participantName(match.winner) : null;
+  return (
+    <div
+      className="oc-result-ack-bar"
+      data-result-ack-bar
+      data-result-ack-count={ackCount}
+      role="status"
+      aria-label="對決結果確認"
+    >
+      <div className="oc-result-ack-bar__summary">
+        <b>
+          <Trophy size={16} aria-hidden="true" />{' '}
+          {winner ? `${winner} 贏得這場對決` : '這場對決已完成'}（{match.totals[0]}：
+          {match.totals[1]}）
+        </b>
+        <span className="oc-result-ack-bar__players">
+          {match.players.map((id) => {
+            const acked = typeof match.resultAck?.[id] === 'number';
+            return (
+              <span
+                className={`oc-result-ack-chip${acked ? ' is-acked' : ''}`}
+                data-result-ack-player={id}
+                data-acked={acked || undefined}
+                key={id}
+              >
+                {acked ? <Check size={13} aria-hidden="true" /> : <Clock3 size={13} aria-hidden="true" />}
+                {participantName(id)}
+                {acked ? ' 已確認' : ' 等待確認'}
+              </span>
+            );
+          })}
+          <span className="oc-result-ack-bar__count">雙方確認 {ackCount}/2</span>
+        </span>
+      </div>
+      <div className="oc-result-ack-bar__actions">
+        {isOwner ? (
+          <button
+            className="oc-button oc-button--primary"
+            data-result-ack
+            disabled={busy || ownAcked}
+            onClick={onAcknowledge}
+            type="button"
+          >
+            {ownAcked ? '已確認，等待對方' : '知道結果了'}
+          </button>
+        ) : null}
+        {isHost && onAdvance ? (
+          <>
+            <button
+              className="oc-button oc-button--primary"
+              data-advance-result
+              data-start-next={match.type === 'preliminary' || undefined}
+              data-finalize-rankings={match.type === 'horse' || undefined}
+              disabled={busy || !bothAcked}
+              onClick={() => onAdvance(false)}
+              type="button"
+            >
+              {busy ? '切換中…' : advanceLabel}
+            </button>
+            {!bothAcked ? (
+              <button
+                className="oc-button oc-button--ghost"
+                data-force-advance
+                disabled={busy}
+                onClick={() => onAdvance(true)}
+                type="button"
+              >
+                未確認，仍要推進
+              </button>
+            ) : null}
+          </>
+        ) : null}
+        {!isOwner && !isHost ? (
+          <span className="oc-result-ack-bar__waiting">
+            {bothAcked ? '雙方已確認，等待主持人推進' : '等待雙方確認結果'}
+          </span>
+        ) : null}
+        {isOwner && bothAcked ? (
+          <span className="oc-result-ack-bar__waiting">雙方已確認，等待主持人推進</span>
+        ) : null}
+      </div>
+    </div>
   );
 }
 

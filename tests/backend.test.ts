@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { exportPKCS8, exportSPKI, generateKeyPair, importSPKI, jwtVerify } from 'jose';
 import { createApp, deriveOpaquePassword, shuffleAssignments, type WorkerEnv } from '../worker/src';
 import {
+  acknowledgeMatchResult,
   applyCompetitionCommand,
   createCompetition,
+  pendingResultMatch,
   type Card,
   type Competition,
   type CompetitionCommand,
@@ -36,6 +38,15 @@ function firebaseJson(value: unknown): unknown {
     }
   }
   return Object.fromEntries(entries);
+}
+
+function ackPending(competition: Competition, now: number): Competition {
+  const pending = pendingResultMatch(competition);
+  if (!pending) return competition;
+  let next = competition;
+  for (const playerId of pending.players)
+    next = acknowledgeMatchResult(next, playerId, pending.id, now);
+  return next;
 }
 
 class FakeFirebase {
@@ -902,7 +913,9 @@ describe('competition Worker integration', () => {
         },
         group * 10 + 4,
       );
+      competition = ackPending(competition, group * 10 + 5);
     }
+    competition = applyCompetitionCommand(competition, { type: 'start-next' }, 45);
     const initialTotals = Object.values(competition.matches).map((match) => match.totals);
     t.firebase.onlineGames.set('private/onlineGames/draw-test', createOnlineGame(competition));
     t.firebase.competitions.set('competitions/draw-test', competition);
@@ -1022,7 +1035,9 @@ describe('competition Worker integration', () => {
         },
         index * 10 + 3,
       );
+      competition = ackPending(competition, index * 10 + 4);
     }
+    competition = applyCompetitionCommand(competition, { type: 'start-next' }, 45);
     // Maximum-size synthetic tie group isolates the concurrent-write boundary.
     for (const match of Object.values(competition.matches)) {
       match.totals = [0, 0];
@@ -1105,6 +1120,69 @@ describe('competition Worker integration', () => {
     expect((t.firebase.competitions.get('competitions/draw-test') as Competition).version).toBe(
       active.competition.version + 1,
     );
+  });
+
+  it('lets only the two players acknowledge a result before the host advances', async () => {
+    const t = await ready();
+    const event = t.firebase.event as EventSnapshot;
+    event.competitionId = 'draw-test';
+    let competition = createCompetition(event, 1);
+    competition = applyCompetitionCommand(competition, { type: 'start-next' }, 2);
+    competition = applyCompetitionCommand(
+      competition,
+      {
+        type: 'submit-round',
+        matchId: 'preliminary:bear',
+        roundNumber: 1,
+        requestId: 'ack-seed',
+        cards: [
+          { rank: 'K', suit: 'spades' },
+          { rank: '2', suit: 'hearts' },
+          { rank: 'A', suit: 'clubs' },
+          { rank: '3', suit: 'diamonds' },
+        ],
+      },
+      3,
+    );
+    t.firebase.onlineGames.set('private/onlineGames/draw-test', createOnlineGame(competition));
+    t.firebase.competitions.set('competitions/draw-test', competition);
+    const ackBody = { drawId: 'draw-test', expectedRound: 1, matchId: 'preliminary:bear' };
+
+    // Host and non-players cannot acknowledge.
+    expect((await t.post('/api/competition/match-ack', ackBody)).status).toBe(403);
+    t.firebase.users.set('id-token:participant-winnie', 'participant-winnie');
+    const spectator = await t.app.fetch(
+      t.postJson('/api/competition/match-ack', ackBody, {
+        authorization: 'Bearer id-token:participant-winnie',
+      }),
+    );
+    expect(spectator.status).toBe(409);
+
+    const first = await t.postAs('/api/competition/match-ack', ackBody, 'jacky');
+    expect(first.status).toBe(200);
+    const firstBody = (await first.json()) as { competition: Competition };
+    expect(Object.keys(firstBody.competition.matches['preliminary:bear'].resultAck ?? {})).toEqual([
+      'jacky',
+    ]);
+    // Idempotent repeat keeps the same version.
+    const repeat = await t.postAs('/api/competition/match-ack', ackBody, 'jacky');
+    expect(((await repeat.json()) as { competition: Competition }).competition.version).toBe(
+      firstBody.competition.version,
+    );
+    // Host cannot advance at 1/2 without force.
+    expect((await t.command(firstBody.competition, { type: 'start-next' })).status).toBe(409);
+
+    const second = await t.postAs('/api/competition/match-ack', ackBody, 'brian');
+    expect(second.status).toBe(200);
+    const secondBody = (await second.json()) as { competition: Competition };
+    expect(
+      Object.keys(secondBody.competition.matches['preliminary:bear'].resultAck ?? {}).sort(),
+    ).toEqual(['brian', 'jacky']);
+    const advanced = await t.command(secondBody.competition, { type: 'start-next' });
+    expect(advanced.status).toBe(200);
+    expect(
+      ((await advanced.json()) as { competition: Competition }).competition.activeMatchId,
+    ).toBe('preliminary:carp');
   });
 
   it('cannot race a reset into leaving a competition bound to a different draw', async () => {
