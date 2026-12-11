@@ -29,6 +29,7 @@ A=1、J=11、Q=12、K=13；黑桃 > 紅心 > 方塊 > 梅花。只有點數較�
 - 私有手牌 API 只依 Firebase token 身分回傳本人的兩張，主持人與旁觀者取得 `null`。前端不以 CSS 隱藏資料來實施保密。
 - 黑馬揭曉的時間軸（選牌、翻牌開始、翻牌完成、黑馬確認）保存於私有牌局的 presentation 狀態，挑戰名次與對手在黑馬確認前不進入公開投影；公開節點只投影目前階段與同步翻牌所需的時間，黑馬本人經私有 outcome API 取得牌面。舊格式紀錄（無 presentation、無翻牌排程或已揭曉未確認）仍可讀取並接續：無排程者依原選牌時間補排程，已揭曉未確認者等待黑馬確認，已開打者視為已確認。
 - 兩位玩家同時完成時，CAS 重試合併選擇。相同發牌、完成或黑馬抽牌請求重送不會重發、重抽或重複加分。完成使用 roundId 驗證，不因另一位先完成而被全局版本阻擋。
+- 對決結束確認：初賽與黑馬挑戰賽完成後停留在開牌畫面，雙方玩家各自以 `/api/competition/match-ack` 確認結果，確認時間記錄於公開投影的 `match.resultAck`，主持人推進（`start-next`／`finalize`）在 2/2 前回 `RESULT_ACK_REQUIRED`，主持人可附 `force: true` 強制推進；推進成功寫入 `resultAdvancedAt`。第四組完成後狀態先維持 `PRELIMINARY`，主持人推進才切 `TIEBREAK`；四組未全部完成前同分不成立（`rankings()` 不標記 tied、未出賽者不以 0 分形成假同分），同分加賽指令一律拒絕。舊紀錄無確認欄位可正常讀取：已推進到後續階段者不回頭等待，停在完成畫面者可由玩家補確認或主持人強制推進。更正已完成結果會清空確認，雙方需重新確認。
 - 重新整理會恢復原牌、選擇鎖定與剩餘牌數，不會重新洗牌。回到分頁會重新取得本人手牌。
 - 公開投影只接受較新版本。若私有提交成功但公開發布暫時失敗，可見的比賽頁每十秒嘗試修復，恢復連線或回到分頁時也會重試。
 - 公開競賽資料上限 512 KiB，私有牌局上限 1 MiB；另有回合及場數限制。達限制會保留現有戰績並回報錯誤。
@@ -51,6 +52,7 @@ A=1、J=11、Q=12、K=13；黑桃 > 紅心 > 方塊 > 梅花。只有點數較�
 | `POST /api/competition/deal` | 主持人發牌，附 matchId、roundNumber、requestId |
 | `GET /api/competition/hand?drawId=...` | 只取得登入者本人的當輪手牌 |
 | `POST /api/competition/choose` | 當場玩家提交 roundId、pointIndex（0 或 1） |
+| `POST /api/competition/match-ack` | 本場兩位玩家各自確認已知道對決結果（附 matchId），冪等；主持人與旁觀者不可代確認 |
 | `POST /api/competition/horse-card` | 黑馬本人提交 cardIndex（0～7）及 requestId；選牌同時排定自動翻牌時間軸，不公開名次 |
 | `POST /api/competition/horse-reveal` | 舊版相容修復：僅黑馬本人可呼叫，為無排程的舊紀錄補上翻牌時間軸；新流程不需呼叫 |
 | `GET /api/competition/horse-outcome?drawId=...` | 只回黑馬本人的私有挑戰結果（名次與對手）；主持人與其他參賽者取得 `null` |

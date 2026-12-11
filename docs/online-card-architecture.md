@@ -121,6 +121,12 @@ GameClient 新增 drawHorseCard(competition,cardIndex,requestId):Promise<Competi
 
 正式 client 改用具名 Firebase app 加 `browserSessionPersistence`，並以 sessionStorage 標記本分頁預期 UID：不同分頁可登入不同身分而不互相搶奪，關閉分頁即登出。每次讀寫前驗證目前 UID 與分頁標記一致，不一致明確報錯要求重新登入；寫入操作等伺服器確認的場次 round 後才送出，避免用到舊 round。demo 的分頁身分行為不變。
 
+### 對決結束確認列與初賽／同分順序（2026-12-11）
+
+初賽與黑馬挑戰賽完成後不再自動跳開開牌畫面。後端在第四組完成時先維持 `PRELIMINARY`（不再立即翻 `TIEBREAK`），主持人推進的 `start-next` 才切換階段；黑馬戰維持 `HORSE_BATTLE`，`finalize` 為推進動作。確認狀態是後端權威狀態：`match.resultAck`（玩家 → 確認時間）與 `match.resultAdvancedAt` 存在公開投影，`POST /api/competition/match-ack` 僅本場玩家本人可呼叫（身分取自 token）、冪等，`shared/competition.ts` 的 `acknowledgeMatchResult`／`pendingResultMatch` 為單一事實來源，demo 沿用同一純函式。主持人 `start-next`／`finalize` 在 2/2 前回 `RESULT_ACK_REQUIRED`，附 `force: true` 可強制推進（有人離線時使用）；更正已完成結果會清空確認。前端 `OnlineMatch` 在開牌後約 1.8 秒（以伺服器 `completedAt` 計，重新整理不重等）滑入底部確認列而非彈窗，顯示勝者比分、雙方確認狀態與 n/2；只有本人有「知道結果了」按鈕，主持人推進按鈕 2/2 前停用並提供「未確認，仍要推進」，旁觀者唯讀。reduced-motion 取消滑入動畫但保留出現延遲。
+
+同分順序：四組初賽全部完成前同分不成立。`rankings()` 僅在四組完成後標記 `tied`／`requiresTiebreak`（未出賽者不再以 0 分形成假同分），`tiedGroups()` 與前端 `groupEntries()` 同樣以四組完成為前提，`CompetitionPanel` 僅在四組完成且無待確認結果時渲染同分加賽畫面，後端 `start-group-tiebreak`／`confirm-ranking` 在此之前一律拒絕。四組完成後才依八人最終分數分組，同分 n 人一群同時比牌，仍同值者繼續比。舊紀錄（無 `resultAck`、已翻 `TIEBREAK` 或已進入後續階段）可正常讀取且不回頭等待確認；停在完成畫面的舊場次可補確認或由主持人強制推進。
+
 ### 回合勝出標示
 
 公開回合的點數勝出者在比分卡與公開牌面（初賽、黑馬戰、同分比牌）以金色外框加「本回合勝出」標籤標示，資料來自既有公開 `pointWinner`，不新增私有資訊；平手不標示，下一回合發牌後清除。
