@@ -17,6 +17,8 @@ import {
   normalizeOnlineGame,
   projectCompetition,
   revealHorseCard,
+  confirmHorseChallenge,
+  getHorseOutcome,
   startHorseBattle,
   type OnlineGame,
   OnlineGameError,
@@ -324,7 +326,7 @@ describe('online private aggregate', () => {
     expect(codeOf(() => drawHorseCard(state, 'jacky', 0, 'horse-1', 2))).toBe('NOT_PARTICIPANT');
   });
 
-  it('separates private horse selection, synchronized reveal, and host battle start', () => {
+  it('auto-flips the private horse selection, waits for owner confirmation, then lets the host start', () => {
     let competition = createCompetition(event(), 1);
     for (let index = 0; index < 4; index += 1) {
       competition = applyCompetitionCommand(competition, { type: 'start-next' }, index + 2);
@@ -386,6 +388,8 @@ describe('online private aggregate', () => {
       phase: 'DRAWN',
       cardIndex: 0,
       selectedAt: 32,
+      revealStartedAt: 1032,
+      revealAt: 3432,
     });
     expect(drawn.competition.horseDrawState).not.toHaveProperty('rank');
     expect(drawn.competition.horseDrawState).not.toHaveProperty('targetId');
@@ -393,11 +397,17 @@ describe('online private aggregate', () => {
     expect(projectCompetition(drawn).horseChallenge).toBeNull();
     expect(drawHorseCard(drawn, 'winnie', 0, 'horse-pick', 33)).toEqual(drawn);
     expect(codeOf(() => drawHorseCard(drawn, 'winnie', 1, 'other-pick', 33))).toBe('CHOICE_LOCKED');
-
-    expect(codeOf(() => startHorseBattle(drawn, 1000))).toBe('INVALID_STATE');
-    const flipping = revealHorseCard(drawn, 'winnie', 33);
     const rank = drawn.privateHorseDeck![0] as 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
     const targetId = state.competition.ranking![rank - 1];
+    // Only the horse owner can read the private outcome before confirmation.
+    expect(getHorseOutcome(drawn, { role: 'participant', participantId: 'winnie', displayName: 'Winnie' }))
+      .toMatchObject({ rank, targetId, revealStartedAt: 1032, revealAt: 3432 });
+    expect(getHorseOutcome(drawn, { role: 'participant', participantId: targetId, displayName: 'Target' })).toBeNull();
+    expect(getHorseOutcome(drawn, { role: 'host', displayName: '主持人' })).toBeNull();
+
+    // No owner action is needed: the server timeline flips the card.
+    expect(advanceHorseReveal(drawn, 1031)).toEqual(drawn);
+    const flipping = advanceHorseReveal(drawn, 1032);
     expect(flipping.competition.status).toBe('HORSE_DRAW');
     expect(flipping.competition.horseChallenge).toBeNull();
     expect(flipping.competition.horseDrawState).toMatchObject({
@@ -406,28 +416,40 @@ describe('online private aggregate', () => {
       selectedAt: 32,
       revealStartedAt: 1032,
       revealAt: 3432,
-      rank,
-      targetId,
     });
-    expect(revealHorseCard(flipping, 'winnie', 34)).toEqual(flipping);
-    const beforeFinish = advanceHorseReveal(flipping, 3431);
-    expect(beforeFinish).toEqual(flipping);
+    expect(flipping.competition.horseDrawState).not.toHaveProperty('rank');
+    expect(flipping.competition.horseDrawState).not.toHaveProperty('targetId');
+    expect(revealHorseCard(flipping, 'winnie', 1033)).toEqual(flipping);
+    expect(codeOf(() => confirmHorseChallenge(flipping, 'winnie', 3431))).toBe('INVALID_STATE');
+    expect(codeOf(() => startHorseBattle(flipping, 3432))).toBe('INVALID_STATE');
     const revealed = advanceHorseReveal(flipping, 3432);
     expect(revealed.competition.status).toBe('HORSE_DRAW');
     expect(revealed.competition.horseDrawState).toMatchObject({
       phase: 'REVEALED',
       revealedAt: 3432,
+    });
+    expect(revealed.competition.horseDrawState).not.toHaveProperty('rank');
+    expect(revealed.competition.horseDrawState).not.toHaveProperty('targetId');
+    expect(advanceHorseReveal(revealed, 5000)).toEqual(revealed);
+    // Host cannot start and nobody else can confirm before the owner does.
+    expect(codeOf(() => startHorseBattle(revealed, 3432))).toBe('INVALID_STATE');
+    expect(codeOf(() => confirmHorseChallenge(revealed, targetId, 3432))).toBe('NOT_PARTICIPANT');
+    const confirmed = confirmHorseChallenge(revealed, 'winnie', 3500);
+    expect(confirmed.competition.horseDrawState).toMatchObject({
+      phase: 'CONFIRMED',
+      confirmedAt: 3500,
       rank,
       targetId,
     });
-    expect(advanceHorseReveal(revealed, 5000)).toEqual(revealed);
-    const battle = startHorseBattle(revealed, 3432);
+    expect(confirmHorseChallenge(confirmed, 'winnie', 3600)).toEqual(confirmed);
+    const battle = startHorseBattle(confirmed, 3600);
     expect(battle.competition.status).toBe('HORSE_BATTLE');
     expect(battle.competition.activeMatchId).toBe('horse');
     expect(battle.competition.horseChallenge?.cardIndex).toBe(0);
     expect(battle.competition.horseChallenge?.rank).toBe(rank);
-    expect(battle.competition.horseDrawState?.battleStartedAt).toBe(3432);
+    expect(battle.competition.horseDrawState?.battleStartedAt).toBe(3600);
     expect(startHorseBattle(battle, 4000)).toEqual(battle);
+    expect(confirmHorseChallenge(battle, 'winnie', 4000)).toEqual(battle);
 
     // Existing archives predate the presentation timeline. They remain
     // readable and replay-idempotent instead of being forced through a new
@@ -440,5 +462,38 @@ describe('online private aggregate', () => {
     expect(legacy).toBeTruthy();
     expect(projectCompetition(legacy)).not.toHaveProperty('horseDrawState');
     expect(startHorseBattle(legacy, 5000)).toEqual(legacy);
+
+    // Legacy DRAWN records have no flip schedule; repair anchors the
+    // timeline at the original selection and lands in awaiting-confirmation.
+    const legacyDrawnRaw = structuredClone(drawn) as unknown as Record<string, any>;
+    delete legacyDrawnRaw.horsePresentation.revealStartedAt;
+    delete legacyDrawnRaw.horsePresentation.revealAt;
+    delete legacyDrawnRaw.horsePresentation.rank;
+    delete legacyDrawnRaw.horsePresentation.targetId;
+    delete legacyDrawnRaw.horseDraw.revealStartedAt;
+    delete legacyDrawnRaw.horseDraw.revealAt;
+    legacyDrawnRaw.competition.horseDrawState = { phase: 'DRAWN', cardIndex: 0, selectedAt: 32 };
+    const legacyDrawn = normalizeOnlineGame(legacyDrawnRaw)!;
+    const repaired = revealHorseCard(legacyDrawn, 'winnie', 5000);
+    expect(repaired.competition.horseDrawState).toMatchObject({ phase: 'REVEALED', revealAt: 3432 });
+    expect(repaired.competition.horseDrawState).not.toHaveProperty('rank');
+    expect(confirmHorseChallenge(repaired, 'winnie', 5000).competition.horseDrawState?.phase).toBe('CONFIRMED');
+
+    // Legacy REVEALED records published the outcome and had no confirmation;
+    // they become awaiting-confirmation with the outcome stripped publicly.
+    const legacyRevealedRaw = structuredClone(confirmed) as unknown as Record<string, any>;
+    legacyRevealedRaw.horsePresentation.phase = 'REVEALED';
+    delete legacyRevealedRaw.horsePresentation.confirmedAt;
+    delete legacyRevealedRaw.horseDraw.confirmedAt;
+    legacyRevealedRaw.competition.horseDrawState = {
+      phase: 'REVEALED', cardIndex: 0, selectedAt: 32,
+      revealStartedAt: 1032, revealAt: 3432, revealedAt: 3432, rank, targetId,
+    };
+    const legacyRevealed = normalizeOnlineGame(legacyRevealedRaw)!;
+    expect(projectCompetition(legacyRevealed).horseDrawState).toMatchObject({ phase: 'REVEALED' });
+    expect(projectCompetition(legacyRevealed).horseDrawState).not.toHaveProperty('rank');
+    expect(codeOf(() => startHorseBattle(legacyRevealed, 5000))).toBe('INVALID_STATE');
+    expect(confirmHorseChallenge(legacyRevealed, 'winnie', 5000).competition.horseDrawState)
+      .toMatchObject({ phase: 'CONFIRMED', rank, targetId });
   });
 });

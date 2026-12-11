@@ -56,7 +56,7 @@ export interface OnlineDeck {
 }
 
 /** Private horse presentation timeline; rank/target never leave this aggregate
- * until the owner has explicitly pressed reveal. */
+ * until the owner confirms the flipped card. */
 export interface OnlineHorsePresentation {
   phase: HorseDrawPhase;
   cardIndex: number;
@@ -64,9 +64,19 @@ export interface OnlineHorsePresentation {
   revealStartedAt?: number;
   revealAt?: number;
   revealedAt?: number;
+  confirmedAt?: number;
   rank?: HorseDrawState['rank'];
   targetId?: ParticipantId;
   battleStartedAt?: number;
+}
+
+/** Private outcome returned only to the horse owner before confirmation. */
+export interface HorseOutcome {
+  rank: NonNullable<HorseDrawState['rank']>;
+  targetId: ParticipantId;
+  revealStartedAt?: number;
+  revealAt?: number;
+  confirmedAt?: number;
 }
 
 /** Private replay/idempotency record for the owner's card selection. */
@@ -78,6 +88,7 @@ export interface OnlineHorseDraw {
   revealStartedAt?: number;
   revealAt?: number;
   revealedAt?: number;
+  confirmedAt?: number;
 }
 
 export interface OnlineGame {
@@ -483,16 +494,19 @@ function assertOnlineBounds(state: OnlineGame): void {
       (draw.revealStartedAt !== undefined && draw.revealStartedAt !== presentation.revealStartedAt) ||
       (draw.revealAt !== undefined && draw.revealAt !== presentation.revealAt) ||
       (draw.revealedAt !== undefined && draw.revealedAt !== presentation.revealedAt) ||
+      (draw.confirmedAt !== undefined && draw.confirmedAt !== presentation.confirmedAt) ||
       (presentation.phase === 'DRAWN' &&
-        (draw.revealStartedAt !== undefined || draw.revealAt !== undefined || draw.revealedAt !== undefined)) ||
+        (draw.revealedAt !== undefined || draw.confirmedAt !== undefined)) ||
       (presentation.phase === 'FLIPPING' &&
-        (draw.revealStartedAt === undefined || draw.revealAt === undefined || draw.revealedAt !== undefined)) ||
+        (draw.revealStartedAt === undefined || draw.revealAt === undefined || draw.revealedAt !== undefined || draw.confirmedAt !== undefined)) ||
       (presentation.phase === 'REVEALED' &&
-        (draw.revealStartedAt === undefined || draw.revealAt === undefined || draw.revealedAt === undefined))
+        (draw.revealStartedAt === undefined || draw.revealAt === undefined || draw.revealedAt === undefined || draw.confirmedAt !== undefined)) ||
+      (presentation.phase === 'CONFIRMED' &&
+        (draw.revealStartedAt === undefined || draw.revealAt === undefined || draw.revealedAt === undefined || draw.confirmedAt === undefined))
     )
       fail('INVALID_STATE');
   }
-  if (state.horsePresentation && state.horsePresentation.phase !== 'DRAWN') {
+  if (state.horsePresentation && state.horsePresentation.rank !== undefined) {
     const outcome = horseOutcome(state, state.horsePresentation);
     if (
       !outcome ||
@@ -565,8 +579,9 @@ function optionalHorseTimesValid(value: {
   revealStartedAt?: unknown;
   revealAt?: unknown;
   revealedAt?: unknown;
+  confirmedAt?: unknown;
 }): boolean {
-  return [value.selectedAt, value.revealStartedAt, value.revealAt, value.revealedAt].every(
+  return [value.selectedAt, value.revealStartedAt, value.revealAt, value.revealedAt, value.confirmedAt].every(
     (entry) => entry === undefined || finiteNumber(entry),
   );
 }
@@ -578,7 +593,7 @@ function validHorseRank(value: unknown): value is NonNullable<HorseDrawState['ra
 function isHorsePresentation(value: unknown): value is OnlineHorsePresentation {
   if (!isRecord(value)) return false;
   const phase = value.phase;
-  if (phase !== 'DRAWN' && phase !== 'FLIPPING' && phase !== 'REVEALED') return false;
+  if (phase !== 'DRAWN' && phase !== 'FLIPPING' && phase !== 'REVEALED' && phase !== 'CONFIRMED') return false;
   if (!integer(value.cardIndex, 0, 7) || !finiteNumber(value.selectedAt)) return false;
   if (!optionalHorseTimesValid(value)) return false;
   const hasRank = value.rank !== undefined;
@@ -586,32 +601,21 @@ function isHorsePresentation(value: unknown): value is OnlineHorsePresentation {
   if (hasRank !== hasTarget || (hasRank && !validHorseRank(value.rank))) return false;
   if (hasTarget && !isParticipantId(value.targetId)) return false;
   if (value.battleStartedAt !== undefined && !finiteNumber(value.battleStartedAt)) return false;
-  if (phase === 'DRAWN') {
-    return (
-      !hasRank &&
-      !hasTarget &&
-      value.revealStartedAt === undefined &&
-      value.revealAt === undefined &&
-      value.revealedAt === undefined &&
-      value.battleStartedAt === undefined
-    );
+  if ((value.revealStartedAt === undefined) !== (value.revealAt === undefined)) return false;
+  if (value.revealStartedAt !== undefined && value.revealAt !== undefined) {
+    if (!finiteNumber(value.revealStartedAt) || !finiteNumber(value.revealAt)) return false;
+    if (value.revealAt < value.revealStartedAt || value.revealStartedAt < value.selectedAt) return false;
   }
-  const revealStartedAt = value.revealStartedAt;
-  const revealAt = value.revealAt;
-  const selectedAt = value.selectedAt;
-  if (
-    !hasRank ||
-    !hasTarget ||
-    revealStartedAt === undefined ||
-    revealAt === undefined ||
-    !finiteNumber(revealStartedAt) ||
-    !finiteNumber(revealAt) ||
-    !finiteNumber(selectedAt) ||
-    revealAt < revealStartedAt ||
-    revealStartedAt < selectedAt
-  ) return false;
-  if (phase === 'FLIPPING') return value.revealedAt === undefined && value.battleStartedAt === undefined;
-  return value.revealedAt !== undefined;
+  if (phase === 'DRAWN') {
+    // New draws carry the scheduled flip timeline and the private outcome;
+    // legacy DRAWN records carry neither and are scheduled on repair.
+    return value.revealedAt === undefined && value.confirmedAt === undefined && value.battleStartedAt === undefined;
+  }
+  if (!hasRank || !hasTarget || value.revealStartedAt === undefined || value.revealAt === undefined) return false;
+  if (phase === 'FLIPPING') return value.revealedAt === undefined && value.confirmedAt === undefined && value.battleStartedAt === undefined;
+  if (value.revealedAt === undefined) return false;
+  if (phase === 'REVEALED') return value.confirmedAt === undefined && value.battleStartedAt === undefined;
+  return value.confirmedAt !== undefined;
 }
 
 function publicHorseDrawState(value: OnlineHorsePresentation): HorseDrawState {
@@ -622,8 +626,11 @@ function publicHorseDrawState(value: OnlineHorsePresentation): HorseDrawState {
     ...(value.revealStartedAt === undefined ? {} : { revealStartedAt: value.revealStartedAt }),
     ...(value.revealAt === undefined ? {} : { revealAt: value.revealAt }),
     ...(value.revealedAt === undefined ? {} : { revealedAt: value.revealedAt }),
+    ...(value.confirmedAt === undefined ? {} : { confirmedAt: value.confirmedAt }),
   };
-  if (value.phase !== 'DRAWN' && value.rank !== undefined && value.targetId !== undefined) {
+  // The challenged participant must not learn the outcome from the public
+  // projection before the horse confirms; only CONFIRMED publishes it.
+  if (value.phase === 'CONFIRMED' && value.rank !== undefined && value.targetId !== undefined) {
     state.rank = value.rank;
     state.targetId = value.targetId;
   }
@@ -640,7 +647,8 @@ function projectHorsePresentation(state: OnlineGame): HorseDrawState | undefined
   if (state.horsePresentation) return publicHorseDrawState(state.horsePresentation);
   // A partially migrated private record can carry selectedAt without the
   // separate timeline. Never pass its raw competition field through without
-  // rebuilding the safe DRAWN/FLIPPING/REVEALED shape first.
+  // rebuilding the safe shape first, and never publish rank/target before
+  // the horse has confirmed.
   if (state.horseDraw?.selectedAt !== undefined) {
     const publicState = state.competition.horseDrawState;
     if (!publicState) {
@@ -648,13 +656,8 @@ function projectHorsePresentation(state: OnlineGame): HorseDrawState | undefined
         phase: 'DRAWN',
         cardIndex: state.horseDraw.cardIndex,
         selectedAt: state.horseDraw.selectedAt,
-      };
-    }
-    if (publicState.phase === 'DRAWN') {
-      return {
-        phase: 'DRAWN',
-        cardIndex: state.horseDraw.cardIndex,
-        selectedAt: state.horseDraw.selectedAt,
+        ...(state.horseDraw.revealStartedAt === undefined ? {} : { revealStartedAt: state.horseDraw.revealStartedAt }),
+        ...(state.horseDraw.revealAt === undefined ? {} : { revealAt: state.horseDraw.revealAt }),
       };
     }
     const presentation: OnlineHorsePresentation = {
@@ -664,14 +667,23 @@ function projectHorsePresentation(state: OnlineGame): HorseDrawState | undefined
       ...(publicState.revealStartedAt === undefined ? {} : { revealStartedAt: publicState.revealStartedAt }),
       ...(publicState.revealAt === undefined ? {} : { revealAt: publicState.revealAt }),
       ...(publicState.revealedAt === undefined ? {} : { revealedAt: publicState.revealedAt }),
+      ...(publicState.confirmedAt === undefined ? {} : { confirmedAt: publicState.confirmedAt }),
       ...(publicState.rank === undefined ? {} : { rank: publicState.rank }),
       ...(publicState.targetId === undefined ? {} : { targetId: publicState.targetId }),
       ...(publicState.battleStartedAt === undefined ? {} : { battleStartedAt: publicState.battleStartedAt }),
     };
+    if (presentation.phase !== 'DRAWN' && presentation.rank === undefined) {
+      const outcome = horseOutcome(state, presentation);
+      if (!outcome) fail('INVALID_STATE');
+      presentation.rank = outcome.rank;
+      presentation.targetId = outcome.targetId;
+    }
     if (!isHorsePresentation(presentation)) fail('INVALID_STATE');
-    const outcome = horseOutcome(state, presentation);
-    if (!outcome || outcome.rank !== presentation.rank || outcome.targetId !== presentation.targetId)
-      fail('INVALID_STATE');
+    if (presentation.phase !== 'DRAWN') {
+      const outcome = horseOutcome(state, presentation);
+      if (!outcome || outcome.rank !== presentation.rank || outcome.targetId !== presentation.targetId)
+        fail('INVALID_STATE');
+    }
     return publicHorseDrawState(presentation);
   }
   return undefined;
@@ -906,11 +918,13 @@ export function normalizeOnlineGame(raw: unknown): OnlineGame | null {
     const revealStartedAt = optionalTime('revealStartedAt');
     const revealAt = optionalTime('revealAt');
     const revealedAt = optionalTime('revealedAt');
+    const confirmedAt = optionalTime('confirmedAt');
     if (
       (rawHorseDraw.selectedAt !== undefined && selectedAt === undefined) ||
       (rawHorseDraw.revealStartedAt !== undefined && revealStartedAt === undefined) ||
       (rawHorseDraw.revealAt !== undefined && revealAt === undefined) ||
-      (rawHorseDraw.revealedAt !== undefined && revealedAt === undefined)
+      (rawHorseDraw.revealedAt !== undefined && revealedAt === undefined) ||
+      (rawHorseDraw.confirmedAt !== undefined && confirmedAt === undefined)
     )
       return null;
     horseDraw = {
@@ -920,6 +934,7 @@ export function normalizeOnlineGame(raw: unknown): OnlineGame | null {
       ...(revealStartedAt === undefined ? {} : { revealStartedAt }),
       ...(revealAt === undefined ? {} : { revealAt }),
       ...(revealedAt === undefined ? {} : { revealedAt }),
+      ...(confirmedAt === undefined ? {} : { confirmedAt }),
     };
   }
   let horsePresentation: OnlineGame['horsePresentation'];
@@ -930,7 +945,7 @@ export function normalizeOnlineGame(raw: unknown): OnlineGame | null {
     const cardIndex = Number(rawHorsePresentation.cardIndex);
     const selectedAt = Number(rawHorsePresentation.selectedAt);
     if (
-      (phase !== 'DRAWN' && phase !== 'FLIPPING' && phase !== 'REVEALED') ||
+      (phase !== 'DRAWN' && phase !== 'FLIPPING' && phase !== 'REVEALED' && phase !== 'CONFIRMED') ||
       !integer(cardIndex, 0, 7) ||
       !finiteNumber(selectedAt)
     )
@@ -944,11 +959,13 @@ export function normalizeOnlineGame(raw: unknown): OnlineGame | null {
     const revealStartedAt = optionalTime('revealStartedAt');
     const revealAt = optionalTime('revealAt');
     const revealedAt = optionalTime('revealedAt');
+    const confirmedAt = optionalTime('confirmedAt');
     const battleStartedAt = optionalTime('battleStartedAt');
     if (
       (rawHorsePresentation.revealStartedAt !== undefined && revealStartedAt === undefined) ||
       (rawHorsePresentation.revealAt !== undefined && revealAt === undefined) ||
       (rawHorsePresentation.revealedAt !== undefined && revealedAt === undefined) ||
+      (rawHorsePresentation.confirmedAt !== undefined && confirmedAt === undefined) ||
       (rawHorsePresentation.battleStartedAt !== undefined && battleStartedAt === undefined)
     )
       return null;
@@ -973,10 +990,17 @@ export function normalizeOnlineGame(raw: unknown): OnlineGame | null {
       ...(revealStartedAt === undefined ? {} : { revealStartedAt }),
       ...(revealAt === undefined ? {} : { revealAt }),
       ...(revealedAt === undefined ? {} : { revealedAt }),
+      ...(confirmedAt === undefined ? {} : { confirmedAt }),
       ...(rankValue === undefined ? {} : { rank: rankValue as NonNullable<HorseDrawState['rank']> }),
       ...(targetId === undefined ? {} : { targetId }),
       ...(battleStartedAt === undefined ? {} : { battleStartedAt }),
     };
+    // Legacy records let the host start straight from REVEALED; a battle
+    // that already started counts as confirmed so it is never stranded.
+    if (horsePresentation.phase === 'REVEALED' && horsePresentation.battleStartedAt !== undefined) {
+      horsePresentation.phase = 'CONFIRMED';
+      horsePresentation.confirmedAt ??= horsePresentation.battleStartedAt;
+    }
     if (!isHorsePresentation(horsePresentation)) return null;
   }
   // A private record written by an older online-game worker may contain the
@@ -996,6 +1020,7 @@ export function normalizeOnlineGame(raw: unknown): OnlineGame | null {
           : { revealStartedAt: publicState.revealStartedAt }),
         ...(publicState.revealAt === undefined ? {} : { revealAt: publicState.revealAt }),
         ...(publicState.revealedAt === undefined ? {} : { revealedAt: publicState.revealedAt }),
+        ...(publicState.confirmedAt === undefined ? {} : { confirmedAt: publicState.confirmedAt }),
         ...(publicState.rank === undefined ? {} : { rank: publicState.rank }),
         ...(publicState.targetId === undefined ? {} : { targetId: publicState.targetId }),
         ...(publicState.battleStartedAt === undefined ? {} : { battleStartedAt: publicState.battleStartedAt }),
@@ -1006,6 +1031,13 @@ export function normalizeOnlineGame(raw: unknown): OnlineGame | null {
         cardIndex: horseDraw.cardIndex,
         selectedAt: horseDraw.selectedAt,
       };
+    }
+    if (horsePresentation.phase !== 'DRAWN' && horsePresentation.rank === undefined && privateHorseDeck && competition.ranking) {
+      const rank = privateHorseDeck[horsePresentation.cardIndex];
+      const targetId = competition.ranking[rank - 1];
+      if (!validHorseRank(rank) || !targetId) return null;
+      horsePresentation.rank = rank;
+      horsePresentation.targetId = targetId;
     }
     if (!isHorsePresentation(horsePresentation)) return null;
   }
@@ -1019,6 +1051,7 @@ export function normalizeOnlineGame(raw: unknown): OnlineGame | null {
     horseDraw.revealStartedAt ??= horsePresentation.revealStartedAt;
     horseDraw.revealAt ??= horsePresentation.revealAt;
     horseDraw.revealedAt ??= horsePresentation.revealedAt;
+    horseDraw.confirmedAt ??= horsePresentation.confirmedAt;
   }
   if (horsePresentation) competition.horseDrawState = publicHorseDrawState(horsePresentation);
   const state: OnlineGame = {
@@ -1048,7 +1081,7 @@ export function projectCompetition(state: OnlineGame): Competition {
   projected.onlineRound = summaryFor(state);
   // Derive the public presentation from the private timeline so a stale or
   // hand-edited competition field can never disclose the hidden horse rank
-  // before the owner presses reveal.  Legacy HORSE_BATTLE records have no
+  // before the owner confirms.  Legacy HORSE_BATTLE records have no
   // presentation timeline and retain their historical public shape.
   const horseState = projectHorsePresentation(state);
   if (horseState) projected.horseDrawState = horseState;
@@ -1229,9 +1262,10 @@ export function confirmChoice(
 
 /**
  * Let the black-horse owner select one hidden rank from the private 1..8
- * deck.  Selection is deliberately separate from the legacy competition
- * reducer: the public competition remains in HORSE_DRAW until the owner
- * explicitly reveals the card and the host later starts the battle.
+ * deck.  Selection schedules the whole presentation on the server clock:
+ * the card travels to the centre for HORSE_PICK_DELAY_MS, then flips slowly
+ * for HORSE_REVEAL_DURATION_MS with no further owner action.  The outcome
+ * stays in the private aggregate until the owner confirms the flipped card.
  */
 export function drawHorseCard(
   input: OnlineGame,
@@ -1258,10 +1292,20 @@ export function drawHorseCard(
   const horseDeck = ensureHorseDeck(state, randomBytes);
   const rank = horseDeck[cardIndex];
   if (!integer(rank, 1, 8)) fail('INVALID_DECK');
-  // Keep the rank in the private deck only.  Until revealHorseCard is
-  // accepted no public field contains either rank or the corresponding name.
-  state.horseDraw = { requestId, cardIndex, selectedAt: at };
-  state.horsePresentation = { phase: 'DRAWN', cardIndex, selectedAt: at };
+  const targetId = state.competition.ranking[rank - 1];
+  if (!targetId) fail('INVALID_DECK');
+  const revealStartedAt = at + HORSE_PICK_DELAY_MS;
+  const revealAt = revealStartedAt + HORSE_REVEAL_DURATION_MS;
+  state.horseDraw = { requestId, cardIndex, selectedAt: at, revealStartedAt, revealAt };
+  state.horsePresentation = {
+    phase: 'DRAWN',
+    cardIndex,
+    selectedAt: at,
+    revealStartedAt,
+    revealAt,
+    rank: rank as NonNullable<HorseDrawState['rank']>,
+    targetId,
+  };
   setPublicHorseDrawState(state);
   state.round = null;
   state.competition.onlineRound = null;
@@ -1271,10 +1315,11 @@ export function drawHorseCard(
 }
 
 /**
- * Accept the horse owner's reveal intent.  The front outcome becomes public
- * at this point so clients can render the synchronized front face during the
- * 2.4-second flip, but the competition remains HORSE_DRAW and no battle
- * match is created until the host explicitly calls startHorseBattle.
+ * Legacy repair path for records created before the automatic flip: a DRAWN
+ * record without a scheduled timeline gets one anchored at its original
+ * selection time, then advances as far as the server clock allows.  New
+ * draws are already scheduled, so this is idempotent for them.  Kept so the
+ * old horse-reveal endpoint and older clients cannot strand a live event.
  */
 export function revealHorseCard(
   input: OnlineGame,
@@ -1288,56 +1333,63 @@ export function revealHorseCard(
   if (state.competition.status !== 'HORSE_DRAW' || !state.competition.ranking)
     fail('INVALID_STATE');
   if (!state.horseDraw || !state.horsePresentation) fail('INVALID_STATE');
-  if (state.horsePresentation.phase === 'FLIPPING' || state.horsePresentation.phase === 'REVEALED')
-    return clone(state);
-  if (state.horsePresentation.phase !== 'DRAWN') fail('INVALID_STATE');
+  if (state.horsePresentation.phase !== 'DRAWN' || state.horsePresentation.revealAt !== undefined)
+    return advanceHorseReveal(state, at);
   if (state.horseDraw.selectedAt === undefined) fail('INVALID_STATE');
-  if (state.horseDraw.cardIndex !== state.horsePresentation.cardIndex) fail('INVALID_STATE');
-
   const outcome = horseOutcome(state, state.horsePresentation);
   if (!outcome) fail('INVALID_DECK');
-  const { rank, targetId } = outcome;
-  const revealStartedAt = Math.max(at, state.horsePresentation.selectedAt + HORSE_PICK_DELAY_MS);
+  const revealStartedAt = state.horsePresentation.selectedAt + HORSE_PICK_DELAY_MS;
   const revealAt = revealStartedAt + HORSE_REVEAL_DURATION_MS;
   state.horseDraw.revealStartedAt = revealStartedAt;
   state.horseDraw.revealAt = revealAt;
   state.horsePresentation = {
-    phase: 'FLIPPING',
-    cardIndex: state.horsePresentation.cardIndex,
-    selectedAt: state.horsePresentation.selectedAt,
+    ...state.horsePresentation,
     revealStartedAt,
     revealAt,
-    rank,
-    targetId,
+    rank: outcome.rank,
+    targetId: outcome.targetId,
   };
   setPublicHorseDrawState(state);
   bumpOnlineCompetition(state, at);
   assertOnlineBounds(state);
-  return state;
+  return advanceHorseReveal(state, at);
 }
 
 /**
- * Publish the completed horse reveal once the server deadline has elapsed.
- * This transition is intentionally idempotent and performs no work before
- * revealAt, allowing status repair and timer retries to race safely.
+ * Advance the synchronized presentation as far as the server clock allows:
+ * DRAWN -> FLIPPING at revealStartedAt, FLIPPING -> REVEALED at revealAt.
+ * Idempotent and safe to race from status repair, timers and retries, so a
+ * disconnected horse never strands the flip for everyone else.  REVEALED
+ * still withholds rank/target from the public projection.
  */
 export function advanceHorseReveal(input: OnlineGame, now: number): OnlineGame {
   const state = copyForTransition(input);
   const at = validateNow(now);
   const presentation = state.horsePresentation;
   if (!presentation || !state.horseDraw) return clone(state);
-  if (presentation.phase === 'DRAWN' || presentation.phase === 'REVEALED') return clone(state);
-  if (presentation.phase !== 'FLIPPING' || presentation.revealAt === undefined) fail('INVALID_STATE');
-  if (at < presentation.revealAt) return clone(state);
-  const outcome = horseOutcome(state, presentation);
-  if (!outcome || outcome.rank !== presentation.rank || outcome.targetId !== presentation.targetId)
-    fail('INVALID_STATE');
-  state.horseDraw.revealedAt = at;
-  state.horsePresentation = {
-    ...presentation,
-    phase: 'REVEALED',
-    revealedAt: at,
-  };
+  if (presentation.phase === 'REVEALED' || presentation.phase === 'CONFIRMED') return clone(state);
+  // Legacy DRAWN records have no schedule yet; revealHorseCard repairs them.
+  if (presentation.revealStartedAt === undefined || presentation.revealAt === undefined)
+    return clone(state);
+  if (at < presentation.revealStartedAt) return clone(state);
+  let next: OnlineHorsePresentation = { ...presentation };
+  if (next.rank === undefined || next.targetId === undefined) {
+    const outcome = horseOutcome(state, next);
+    if (!outcome) fail('INVALID_STATE');
+    next = { ...next, rank: outcome.rank, targetId: outcome.targetId };
+  } else {
+    const outcome = horseOutcome(state, next);
+    if (!outcome || outcome.rank !== next.rank || outcome.targetId !== next.targetId)
+      fail('INVALID_STATE');
+  }
+  if (at >= presentation.revealAt) {
+    next = { ...next, phase: 'REVEALED', revealedAt: presentation.revealAt };
+    state.horseDraw.revealedAt = presentation.revealAt;
+  } else {
+    next = { ...next, phase: 'FLIPPING' };
+    if (presentation.phase === 'FLIPPING') return clone(state);
+  }
+  state.horsePresentation = next;
   setPublicHorseDrawState(state);
   bumpOnlineCompetition(state, at);
   assertOnlineBounds(state);
@@ -1345,9 +1397,70 @@ export function advanceHorseReveal(input: OnlineGame, now: number): OnlineGame {
 }
 
 /**
- * Host-controlled transition from the completed reveal into the normal horse
- * battle reducer.  A request before revealAt is rejected; a request after the
- * deadline may repair the missing `advanceHorseReveal` step in the same CAS.
+ * The horse owner confirms the flipped card.  Only then are rank/target
+ * published, the challenged participant notified and the host allowed to
+ * start the battle.  Idempotent: confirming again returns the same state.
+ */
+export function confirmHorseChallenge(
+  input: OnlineGame,
+  participantId: ParticipantId,
+  now: number,
+): OnlineGame {
+  let state = copyForTransition(input);
+  const at = validateNow(now);
+  if (!isParticipantId(participantId) || participantId !== state.competition.horseId)
+    fail('NOT_PARTICIPANT');
+  if (state.competition.status === 'HORSE_BATTLE' && state.competition.horseChallenge)
+    return clone(state);
+  if (state.competition.status !== 'HORSE_DRAW' || !state.competition.ranking)
+    fail('INVALID_STATE');
+  if (!state.horseDraw || !state.horsePresentation) fail('INVALID_STATE');
+  // A confirm may be the first request after the flip deadline.
+  state = advanceHorseReveal(state, at);
+  const presentation = state.horsePresentation;
+  if (!presentation) fail('INVALID_STATE');
+  if (presentation.phase === 'CONFIRMED') return clone(state);
+  if (presentation.phase !== 'REVEALED' || presentation.revealAt === undefined || at < presentation.revealAt)
+    fail('INVALID_STATE');
+  const outcome = horseOutcome(state, presentation);
+  if (!outcome || outcome.rank !== presentation.rank || outcome.targetId !== presentation.targetId)
+    fail('INVALID_STATE');
+  if (state.horseDraw) state.horseDraw.confirmedAt = at;
+  state.horsePresentation = { ...presentation, phase: 'CONFIRMED', confirmedAt: at };
+  setPublicHorseDrawState(state);
+  bumpOnlineCompetition(state, at);
+  assertOnlineBounds(state);
+  return state;
+}
+
+/**
+ * Private outcome for the horse owner only, so their screen can render the
+ * flipping front face while the public projection still withholds it.
+ * Everyone else (host included) receives null until confirmation.
+ */
+export function getHorseOutcome(state: OnlineGame, session: Session): HorseOutcome | null {
+  if (session.role !== 'participant' || session.participantId !== state.competition.horseId)
+    return null;
+  const presentation = state.horsePresentation;
+  if (!presentation || !state.horseDraw) return null;
+  const outcome =
+    presentation.rank !== undefined && presentation.targetId !== undefined
+      ? { rank: presentation.rank, targetId: presentation.targetId }
+      : horseOutcome(state, presentation);
+  if (!outcome) return null;
+  return {
+    rank: outcome.rank,
+    targetId: outcome.targetId,
+    ...(presentation.revealStartedAt === undefined ? {} : { revealStartedAt: presentation.revealStartedAt }),
+    ...(presentation.revealAt === undefined ? {} : { revealAt: presentation.revealAt }),
+    ...(presentation.confirmedAt === undefined ? {} : { confirmedAt: presentation.confirmedAt }),
+  };
+}
+
+/**
+ * Host-controlled transition into the normal horse battle reducer.  The
+ * horse must have confirmed first; a request before confirmation (including
+ * while the card is still flipping or awaiting confirmation) is rejected.
  */
 export function startHorseBattle(
   input: OnlineGame,
@@ -1361,22 +1474,12 @@ export function startHorseBattle(
   if (state.competition.status !== 'HORSE_DRAW' || !state.competition.ranking)
     fail('INVALID_STATE');
   if (!state.horseDraw || !state.horsePresentation) fail('INVALID_STATE');
-  const initialPresentation = state.horsePresentation;
-  // A host request may be the first request after the timer deadline.  Repair
-  // the completed presentation in the same CAS before starting the battle so
-  // a missed status poll cannot strand an otherwise ready challenge.
-  if (
-    initialPresentation.phase === 'FLIPPING' &&
-    initialPresentation.revealAt !== undefined &&
-    at >= initialPresentation.revealAt
-  )
-    state = advanceHorseReveal(state, at);
+  state = advanceHorseReveal(state, at);
   const presentation = state.horsePresentation;
-  if (!presentation || presentation.phase !== 'REVEALED') fail('INVALID_STATE');
+  if (!presentation || presentation.phase !== 'CONFIRMED' || presentation.confirmedAt === undefined)
+    fail('INVALID_STATE');
   const outcome = horseOutcome(state, presentation);
   if (!outcome || outcome.rank !== presentation.rank || outcome.targetId !== presentation.targetId)
-    fail('INVALID_STATE');
-  if (presentation.revealAt === undefined || at < presentation.revealAt)
     fail('INVALID_STATE');
   state.competition = applyCompetitionCommand(
     state.competition,

@@ -1,5 +1,5 @@
 import type { EventSnapshot, ParticipantId, Role, Session } from '../../shared/domain';
-import type { OwnHand } from '../../shared/online-game';
+import type { HorseOutcome, OwnHand } from '../../shared/online-game';
 import type { Competition, CompetitionCommand } from '../../shared/competition';
 
 export interface GameClient {
@@ -26,7 +26,8 @@ export interface GameClient {
   getOwnHand(drawId: string): Promise<OwnHand | null>;
   completeHand(competition: Competition, roundId: string, pointIndex: 0 | 1): Promise<Competition>;
   drawHorseCard(competition: Competition, cardIndex: number, requestId: string): Promise<Competition>;
-  revealHorseCard(competition: Competition): Promise<Competition>;
+  confirmHorseChallenge(competition: Competition): Promise<Competition>;
+  getHorseOutcome(drawId: string): Promise<HorseOutcome | null>;
   startHorseBattle(competition: Competition): Promise<Competition>;
   serverNow(): number;
 }

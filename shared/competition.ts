@@ -159,13 +159,15 @@ export interface HorseChallenge {
 /**
  * Public state for the online black-horse card presentation.
  *
- * `rank` and `targetId` are intentionally optional.  They are omitted while
- * the owner has only selected a card (`DRAWN`), and become public only after
- * the owner explicitly starts the reveal (`FLIPPING`).  The online aggregate
- * owns the private card permutation; this object contains only the small,
- * synchronized presentation timeline needed by clients.
+ * `rank` and `targetId` are intentionally optional.  They stay out of the
+ * public projection while the card travels to the centre, flips slowly and
+ * waits for the horse owner's confirmation (`DRAWN`/`FLIPPING`/`REVEALED`),
+ * and become public only at `CONFIRMED`, which is also when the challenged
+ * participant is notified.  The online aggregate owns the private card
+ * permutation; this object contains only the small, synchronized
+ * presentation timeline needed by clients.
  */
-export type HorseDrawPhase = 'DRAWN' | 'FLIPPING' | 'REVEALED';
+export type HorseDrawPhase = 'DRAWN' | 'FLIPPING' | 'REVEALED' | 'CONFIRMED';
 
 export interface HorseDrawState {
   phase: HorseDrawPhase;
@@ -174,6 +176,7 @@ export interface HorseDrawState {
   revealStartedAt?: number;
   revealAt?: number;
   revealedAt?: number;
+  confirmedAt?: number;
   rank?: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
   targetId?: ParticipantId;
   battleStartedAt?: number;
@@ -1955,8 +1958,8 @@ function normalizeHorseChallenge(raw: Record<string, unknown>): HorseChallenge |
 
 function normalizeHorseDrawState(raw: unknown): HorseDrawState | null {
   if (!isRecord(raw)) return null;
-  const phase = raw.phase;
-  if (phase !== 'DRAWN' && phase !== 'FLIPPING' && phase !== 'REVEALED') return null;
+  const rawPhase = raw.phase;
+  if (rawPhase !== 'DRAWN' && rawPhase !== 'FLIPPING' && rawPhase !== 'REVEALED' && rawPhase !== 'CONFIRMED') return null;
   const cardIndex = Number(raw.cardIndex);
   const selectedAt = Number(raw.selectedAt);
   if (!Number.isInteger(cardIndex) || cardIndex < 0 || cardIndex > 7 || !Number.isFinite(selectedAt))
@@ -1970,6 +1973,7 @@ function normalizeHorseDrawState(raw: unknown): HorseDrawState | null {
   const revealStartedAt = optionalTime('revealStartedAt');
   const revealAt = optionalTime('revealAt');
   const revealedAt = optionalTime('revealedAt');
+  const confirmedAt = optionalTime('confirmedAt');
   const battleStartedAt = optionalTime('battleStartedAt');
   const rankValue = raw.rank === undefined || raw.rank === null ? undefined : Number(raw.rank);
   const rank =
@@ -1985,21 +1989,29 @@ function normalizeHorseDrawState(raw: unknown): HorseDrawState | null {
       : null;
   if (rank === null || targetId === null) return null;
   if ((rank === undefined) !== (targetId === undefined)) return null;
+  if ((revealStartedAt === undefined) !== (revealAt === undefined)) return null;
+  if (revealStartedAt !== undefined && revealAt !== undefined &&
+      (revealAt < revealStartedAt || revealStartedAt < selectedAt)) return null;
 
-  // A state without a started reveal must not carry any hidden outcome.  Once
-  // the owner presses the button, the target is intentionally public while
-  // the 2.4-second flip is in progress so every client can render the same
-  // front face; `advanceHorseReveal` later records the completed timestamp.
-  if (phase === 'DRAWN' &&
-      (revealStartedAt !== undefined || revealAt !== undefined || revealedAt !== undefined ||
-        rank !== undefined || targetId !== undefined)) return null;
-  if (phase !== 'DRAWN' &&
-      (revealStartedAt === undefined || revealAt === undefined || rank === undefined || targetId === undefined ||
-        revealAt < revealStartedAt || revealStartedAt < selectedAt)) return null;
-  if (phase === 'FLIPPING' && revealedAt !== undefined) return null;
-  if (phase === 'REVEALED' && revealedAt === undefined) return null;
-  if (battleStartedAt !== undefined && phase !== 'REVEALED') return null;
+  // Legacy records published rank/targetId from FLIPPING onwards and let the
+  // host start straight from REVEALED.  A legacy battle that already started
+  // is treated as confirmed; a legacy REVEALED record that has not started
+  // becomes "awaiting the horse's confirmation" and its outcome is stripped
+  // from the public shape until the owner confirms.
+  const phase: HorseDrawPhase =
+    battleStartedAt !== undefined && rawPhase === 'REVEALED' ? 'CONFIRMED' : rawPhase;
+  const effectiveConfirmedAt =
+    confirmedAt ?? (phase === 'CONFIRMED' ? battleStartedAt ?? revealedAt : undefined);
 
+  if (phase === 'DRAWN' && (revealedAt !== undefined || confirmedAt !== undefined || battleStartedAt !== undefined)) return null;
+  if (phase !== 'DRAWN' && (revealStartedAt === undefined || revealAt === undefined)) return null;
+  if (phase === 'FLIPPING' && (revealedAt !== undefined || confirmedAt !== undefined || battleStartedAt !== undefined)) return null;
+  if ((phase === 'REVEALED' || phase === 'CONFIRMED') && revealedAt === undefined) return null;
+  if (phase === 'REVEALED' && (confirmedAt !== undefined || battleStartedAt !== undefined)) return null;
+  if (phase === 'CONFIRMED' && (effectiveConfirmedAt === undefined || rank === undefined || targetId === undefined)) return null;
+  if (battleStartedAt !== undefined && phase !== 'CONFIRMED') return null;
+
+  const publishOutcome = phase === 'CONFIRMED';
   return {
     phase,
     cardIndex,
@@ -2007,8 +2019,9 @@ function normalizeHorseDrawState(raw: unknown): HorseDrawState | null {
     ...(revealStartedAt === undefined ? {} : { revealStartedAt }),
     ...(revealAt === undefined ? {} : { revealAt }),
     ...(revealedAt === undefined ? {} : { revealedAt }),
-    ...(rank === undefined ? {} : { rank }),
-    ...(targetId === undefined ? {} : { targetId }),
+    ...(effectiveConfirmedAt === undefined ? {} : { confirmedAt: effectiveConfirmedAt }),
+    ...(publishOutcome && rank !== undefined ? { rank } : {}),
+    ...(publishOutcome && targetId !== undefined ? { targetId } : {}),
     ...(battleStartedAt === undefined ? {} : { battleStartedAt }),
   };
 }

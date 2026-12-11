@@ -113,9 +113,9 @@ GameClient 新增 drawHorseCard(competition,cardIndex,requestId):Promise<Competi
 
 分菜提交時 Worker 一併寫入 `rulesVersion = GAME_RULES_VERSION`（`shared/domain.ts`，目前 `2026-12-10-v1`）並清空 `rulesRead`。分組揭曉後，未確認的參賽者看到不可關閉的 `GameRulesModal`（`src/components/GameRulesModal.tsx` + `src/game-rules.css`）；確認走 `POST /api/event/rules`（participant token only，body `expectedRound`/`rulesVersion`，版本不符回 400、揭曉前回 409、重複確認冪等），在 `rulesRead/{participantId}` 記錄 `readAt`。主持人畫面顯示 n/9 進度；`/api/competition/start` 在 `rulesVersion` 為目前版本且未全員確認時回 409，沒有主持人 override。無 `rulesVersion` 的舊場次不套用門檻。確認後頁首「遊戲玩法」提供唯讀回看，不寫入任何資料。demo client 同步實作同一門檻。玩法內容改版時必須提高 `GAME_RULES_VERSION`，前端與 Worker 共用同一常數。
 
-### 黑馬分段揭曉
+### 黑馬分段揭曉（2026-12-11 改為自動翻牌＋黑馬確認）
 
-取代上一節「公布後接著主持人為黑馬對決發牌」的即時揭曉：選牌、開牌、開打拆成三個動作。`POST /api/competition/horse-card` 只記錄選牌，公開投影只含選中的牌背位置，名次與對手留在私有 aggregate；`POST /api/competition/horse-reveal` 僅黑馬本人可呼叫，寫入同步翻牌時間軸（選牌後至少 `HORSE_PICK_DELAY_MS` 1000ms、翻牌 `HORSE_REVEAL_DURATION_MS` 2400ms，皆定義於 `shared/online-game.ts`），所有裝置依同一 revealAt 翻牌，reduced-motion 顯示靜態結果；`POST /api/competition/horse-start` 僅主持人可呼叫，且必須在揭曉完成後才建立挑戰賽。私有 `horsePresentation` 狀態機保存階段與時間戳，公開 `horseDrawState` 只投影階段與同步所需時間，翻牌完成前不含 rank/targetId；重新整理、status 修復與重送請求都依此狀態機恢復或冪等，舊格式紀錄（無 presentation）可遷移接續。GameClient 新增 `revealHorseCard(competition)`、`startHorseBattle(competition)`，demo 沿用同一純引擎函式。
+取代上一節「公布後接著主持人為黑馬對決發牌」的即時揭曉：選牌、自動翻牌、黑馬確認、開打拆成四個階段。`POST /api/competition/horse-card` 記錄選牌並由伺服器排定同步翻牌時間軸（移到中央 `HORSE_PICK_DELAY_MS` 1000ms、緩慢翻面 `HORSE_REVEAL_DURATION_MS` 2400ms，皆定義於 `shared/online-game.ts`），不再需要開牌動作，所有裝置依同一 revealStartedAt/revealAt 翻牌，黑馬斷線也不影響；reduced-motion 顯示靜態正面。公開投影只含選中的牌背位置與時間軸，名次與對手留在私有 aggregate，黑馬本人經 `GET /api/competition/horse-outcome` 取得私有牌面（其他人取得 `null`）。翻牌完成後 `POST /api/competition/horse-confirm` 僅黑馬本人可呼叫且冪等，確認後公開投影才含 rank/targetId、被挑戰者才收到通知；`POST /api/competition/horse-start` 僅主持人可呼叫，確認前回 409。`POST /api/competition/horse-reveal` 保留為舊紀錄修復（無排程的 DRAWN 依原選牌時間補排程）。私有 `horsePresentation` 狀態機為 DRAWN→FLIPPING→REVEALED（待確認）→CONFIRMED，公開 `horseDrawState` 只投影階段與同步所需時間，CONFIRMED 前不含 rank/targetId；重新整理、status 修復與重送請求都依此狀態機恢復或冪等，舊格式紀錄（無 presentation、已揭曉未確認、已開打）可遷移接續。GameClient 提供 `confirmHorseChallenge(competition)`、`getHorseOutcome(drawId)`、`startHorseBattle(competition)`，demo 沿用同一純引擎函式。
 
 ### 正式模式分頁獨立 session
 

@@ -622,7 +622,7 @@ describe('competition Worker integration', () => {
     expect((await t.post('/api/event/rules', { expectedRound: 1, rulesVersion: GAME_RULES_VERSION }, true)).status).toBe(409);
   });
 
-  it('keeps a horse selection secret until owner reveal and waits for host to start the battle', async () => {
+  it('auto-flips, keeps the outcome secret until owner confirmation, then waits for host to start', async () => {
     const t = await ready();
     const fixture = horseDrawFixture('draw-test', 1_700_000_000_000);
     fixture.online.privateHorseDeck = [4, 1, 2, 3, 5, 6, 7, 8];
@@ -644,22 +644,43 @@ describe('competition Worker integration', () => {
     expect(drawnPublic.horseChallenge).toBeNull();
     expect(drawnPublic.matches.horse).toBeUndefined();
     expect(drawnPublic.audit.some(entry => entry.type === 'horse-draw')).toBe(false);
-    expect((await t.post('/api/competition/horse-reveal', transition)).status).toBe(403);
-    expect((await t.post('/api/competition/horse-reveal', transition, true)).status).toBe(403);
-    const revealed = await horsePost('/api/competition/horse-reveal', transition);
-    expect(revealed.status).toBe(200);
-    const flipping = (await revealed.json() as { competition: Competition }).competition;
-    expect(flipping.status).toBe('HORSE_DRAW');
-    expect(flipping.horseDrawState).toMatchObject({ phase: 'FLIPPING', rank: 4, targetId: fixture.competition.ranking![3] });
-    expect(flipping.horseDrawState!.revealAt! - flipping.horseDrawState!.revealStartedAt!).toBe(2400);
+    expect(drawnPublic.horseDrawState!.revealAt! - drawnPublic.horseDrawState!.revealStartedAt!).toBe(2400);
+    expect(drawnPublic.horseDrawState!.revealStartedAt! - drawnPublic.horseDrawState!.selectedAt).toBe(1000);
+    // Private outcome: only the horse owner receives it.
+    const outcomeOf = async (auth?: string) => {
+      const response = await t.app.fetch(t.request('/api/competition/horse-outcome?drawId=draw-test', auth ? { headers: { authorization: auth } } : {}));
+      return { status: response.status, body: await response.json() as { outcome: unknown } };
+    };
+    expect((await outcomeOf(`Bearer id-${'token'}:participant-winnie`)).body.outcome)
+      .toMatchObject({ rank: 4, targetId: fixture.competition.ranking![3] });
+    expect((await outcomeOf(`Bearer id-${'token'}:host-main`)).body.outcome).toBeNull();
+    // Nobody can confirm early, and the host cannot start before confirmation.
+    expect((await horsePost('/api/competition/horse-confirm', transition)).status).toBe(409);
+    expect((await t.post('/api/competition/horse-confirm', transition)).status).toBe(403);
+    expect((await t.post('/api/competition/horse-confirm', transition, true)).status).toBe(403);
     expect((await t.post('/api/competition/horse-start', transition)).status).toBe(409);
     expect((await horsePost('/api/competition/horse-start', transition)).status).toBe(403);
     t.advance(4000);
-    const status = await t.app.fetch(t.request('/api/competition/status?drawId=draw-test', { headers: { authorization: 'Bearer id-token:participant-winnie' } }));
+    const status = await t.app.fetch(t.request('/api/competition/status?drawId=draw-test', { headers: { authorization: `Bearer id-${'token'}:participant-winnie` } }));
     const completedReveal = (await status.json() as { competition: Competition }).competition;
     expect(completedReveal.status).toBe('HORSE_DRAW');
     expect(completedReveal.horseDrawState?.phase).toBe('REVEALED');
+    expect(completedReveal.horseDrawState).not.toHaveProperty('rank');
+    expect(completedReveal.horseDrawState).not.toHaveProperty('targetId');
     expect(completedReveal.activeMatchId).toBeNull();
+    expect((await t.post('/api/competition/horse-start', transition)).status).toBe(409);
+    const confirm = await horsePost('/api/competition/horse-confirm', transition);
+    expect(confirm.status).toBe(200);
+    const confirmed = (await confirm.json() as { competition: Competition }).competition;
+    expect(confirmed.horseDrawState).toMatchObject({
+      phase: 'CONFIRMED',
+      rank: 4,
+      targetId: fixture.competition.ranking![3],
+    });
+    expect(confirmed.horseDrawState?.confirmedAt).toBeTypeOf('number');
+    const confirmReplay = await horsePost('/api/competition/horse-confirm', transition);
+    expect(confirmReplay.status).toBe(200);
+    expect((await confirmReplay.json() as { competition: Competition }).competition.version).toBe(confirmed.version);
     const start = await t.post('/api/competition/horse-start', transition);
     expect(start.status).toBe(200);
     const battle = (await start.json() as { competition: Competition }).competition;
@@ -670,7 +691,7 @@ describe('competition Worker integration', () => {
     expect((await replay.json() as { competition: Competition }).competition.version).toBe(battle.version);
     await t.post('/api/event/new', { confirm: 'NEW_EVENT', expectedRound: 1 });
     expect((await t.post('/api/competition/horse-start', transition)).status).toBe(409);
-    expect((await horsePost('/api/competition/horse-reveal', transition)).status).toBe(409);
+    expect((await horsePost('/api/competition/horse-confirm', transition)).status).toBe(409);
   });
 
   it('serializes competing writes, rejects stale versions and repairs a missing creation after claim', async () => {

@@ -1,7 +1,7 @@
 import { checkedInCount, DRAW_DURATION_MS, DRAW_SLOTS, GAME_RULES_VERSION, initialEvent, PARTICIPANTS, rulesReadCount, visiblePhase, type EventSnapshot, type GroupId, type ParticipantId, type Role, type Session } from '../../shared/domain';
 import { createCompetition, normalizeCompetition, type Competition, type CompetitionCommand } from '../../shared/competition';
 import { applyHostCommand, createOnlineGame, normalizeOnlineGame, projectCompetition, dealRound as dealOnlineRound, confirmChoice, drawHorseCard as drawOnlineHorseCard, getOwnHand as selectOwnHand, type OnlineGame, type OwnHand } from '../../shared/online-game';
-import { revealHorseCard as revealOnlineHorseCard, startHorseBattle as startOnlineHorseBattle, advanceHorseReveal } from '../../shared/online-game';
+import { revealHorseCard as revealOnlineHorseCard, confirmHorseChallenge as confirmOnlineHorseChallenge, getHorseOutcome as selectHorseOutcome, startHorseBattle as startOnlineHorseBattle, advanceHorseReveal, type HorseOutcome } from '../../shared/online-game';
 import type { GameClient } from './game-client';
 
 const EVENT_KEY = 'festival:demo:event:v1';
@@ -126,17 +126,23 @@ export class DemoGameClient implements GameClient {
     const listeners = this.competitionListeners.get(drawId);
     if (!listeners?.size) return;
     const competition = this.readCompetition(drawId);
-    if (competition?.horseDrawState?.phase === 'FLIPPING' && competition.horseDrawState.revealAt) {
+    const horseState = competition?.horseDrawState;
+    const horseNextAt = horseState?.phase === 'DRAWN'
+      ? horseState.revealStartedAt ?? Date.now()
+      : horseState?.phase === 'FLIPPING' ? horseState.revealAt : undefined;
+    if (horseNextAt) {
       this.horseRevealTimers.set(drawId, setTimeout(() => {
         void this.withMutationLock(() => {
           const event = this.read();
           if (event.draw?.id !== drawId || event.competitionId !== drawId) return;
           const state = this.readOnline(drawId);
           if (!state) return;
-          const next = advanceHorseReveal(state, Date.now());
+          const next = state.horsePresentation?.phase === 'DRAWN' && state.horsePresentation.revealAt === undefined
+            ? revealOnlineHorseCard(state, state.competition.horseId, Date.now())
+            : advanceHorseReveal(state, Date.now());
           if (next.competition.version !== state.competition.version) this.saveOnline(next);
         }).catch(() => {});
-      }, Math.max(0, competition.horseDrawState.revealAt - Date.now()) + 30));
+      }, Math.max(0, horseNextAt - Date.now()) + 30));
     }
     for (const listener of listeners) listener(competition);
   }
@@ -360,14 +366,22 @@ export class DemoGameClient implements GameClient {
     });
   }
 
-  async revealHorseCard(competition: Competition): Promise<Competition> {
+  async confirmHorseChallenge(competition: Competition): Promise<Competition> {
     return this.withMutationLock(() => {
-      if (this.session?.role !== 'participant' || !this.session.participantId) throw new Error('只有黑馬本人可以開牌。');
+      if (this.session?.role !== 'participant' || !this.session.participantId) throw new Error('只有黑馬本人可以確認挑戰。');
       this.requireBinding(competition);
       const published = this.readCompetition(competition.drawId);
-      if (!published) throw new Error('目前沒有可開牌的競賽。');
-      return this.saveOnline(revealOnlineHorseCard(this.ensureOnline(published), this.session.participantId, Date.now()));
+      if (!published) throw new Error('目前沒有可確認的黑馬挑戰。');
+      return this.saveOnline(confirmOnlineHorseChallenge(this.ensureOnline(published), this.session.participantId, Date.now()));
     });
+  }
+
+  async getHorseOutcome(drawId: string): Promise<HorseOutcome | null> {
+    if (!this.session) throw new Error('請先登入。');
+    if (!isCompetitionDrawId(drawId)) throw new Error('分組識別碼格式不正確。');
+    if (this.read().draw?.id !== drawId) throw new Error('分組輪次已變更，請重新整理。');
+    const state = this.readOnline(drawId);
+    return state ? selectHorseOutcome(state, this.session) : null;
   }
 
   async startHorseBattle(competition: Competition): Promise<Competition> {

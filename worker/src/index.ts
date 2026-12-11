@@ -14,6 +14,8 @@ import {
   dealRound as dealOnlineRound,
   drawHorseCard as drawOnlineHorseCard,
   revealHorseCard as revealOnlineHorseCard,
+  confirmHorseChallenge as confirmOnlineHorseChallenge,
+  getHorseOutcome as getOnlineHorseOutcome,
   advanceHorseReveal,
   startHorseBattle as startOnlineHorseBattle,
   getOwnHand as getOnlineOwnHand,
@@ -1186,8 +1188,21 @@ class AnnualFestivalService {
       event.competitionId === drawId,
     );
     if (!game) return makeResponse({ competition: null, serverTime: this.serverTime() }, 200, request, this.env);
-    if (game.horseDraw?.revealAt && !game.horseDraw.revealedAt && this.serverTime() >= game.horseDraw.revealAt) {
-      game = (await this.mutateOnlineGame(drawId, event, current => advanceHorseReveal(current, this.serverTime()))).game;
+    const horsePhase = game.horsePresentation?.phase;
+    const horseNextAt = horsePhase === 'DRAWN'
+      ? game.horsePresentation?.revealStartedAt
+      : horsePhase === 'FLIPPING'
+        ? game.horsePresentation?.revealAt
+        : undefined;
+    if ((horsePhase === 'DRAWN' || horsePhase === 'FLIPPING') && (horseNextAt === undefined || this.serverTime() >= horseNextAt)) {
+      // Status reads repair the automatic flip timeline (including legacy
+      // DRAWN records that predate scheduling) so no device has to press
+      // anything for the card to turn over on every screen.
+      game = (await this.mutateOnlineGame(drawId, event, current =>
+        current.horsePresentation?.phase === 'DRAWN' && current.horsePresentation.revealAt === undefined
+          ? revealOnlineHorseCard(current, current.competition.horseId, this.serverTime())
+          : advanceHorseReveal(current, this.serverTime()),
+      )).game;
     }
     await this.publishProjectionBestEffort(game);
     return makeResponse({ competition: projectCompetition(game), serverTime: this.serverTime() }, 200, request, this.env);
@@ -1283,6 +1298,23 @@ class AnnualFestivalService {
     return makeResponse({ hand, serverTime: this.serverTime() }, 200, request, this.env);
   }
 
+  private async competitionHorseOutcome(request: Request): Promise<Response> {
+    const { session } = await this.authenticate(request);
+    const drawId = new URL(request.url).searchParams.get('drawId');
+    if (typeof drawId !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(drawId))
+      throw new ApiError('BAD_REQUEST', '請提供有效的分組識別碼。', 400);
+    const event = (await this.eventRead()).value;
+    if (event.draw?.id !== drawId)
+      throw new ApiError('ROUND_CONFLICT', '分組輪次已變更，請重新整理。', 409);
+    const current = await this.readOnlineGame(drawId);
+    let outcome = null;
+    if (current.value) {
+      this.validateOnlineGameBinding(current.value, drawId, event);
+      outcome = getOnlineHorseOutcome(current.value, session);
+    }
+    return makeResponse({ outcome, serverTime: this.serverTime() }, 200, request, this.env);
+  }
+
   private async competitionChoose(request: Request): Promise<Response> {
     const { session } = await this.authenticate(request);
     if (session.role !== 'participant' || !session.participantId)
@@ -1362,10 +1394,10 @@ class AnnualFestivalService {
     return makeResponse({ competition: projectCompetition(result.game), serverTime: this.serverTime() }, 200, request, this.env);
   }
 
-  private async competitionHorseTransition(request: Request, action: 'reveal' | 'start'): Promise<Response> {
+  private async competitionHorseTransition(request: Request, action: 'reveal' | 'confirm' | 'start'): Promise<Response> {
     const { session } = await this.authenticate(request);
-    if (action === 'reveal' && (session.role !== 'participant' || !session.participantId))
-      throw new ApiError('FORBIDDEN', '只有黑馬本人可以開牌。', 403);
+    if (action !== 'start' && (session.role !== 'participant' || !session.participantId))
+      throw new ApiError('FORBIDDEN', action === 'confirm' ? '只有黑馬本人可以確認挑戰。' : '只有黑馬本人可以開牌。', 403);
     if (action === 'start' && session.role !== 'host')
       throw new ApiError('FORBIDDEN', '只有主持人可以開始黑馬挑戰賽。', 403);
     const body = await readJsonBody(request);
@@ -1378,10 +1410,12 @@ class AnnualFestivalService {
       throw new ApiError('NOT_READY', '請先建立本場競賽。', 409);
     await this.ensureOnlineGame(drawId, event);
     const result = await this.mutateOnlineGame(drawId, event, game => {
-      if (action === 'reveal') {
+      if (action !== 'start') {
         if (game.competition.horseId !== session.participantId)
-          throw new ApiError('FORBIDDEN', '只有黑馬本人可以開牌。', 403);
-        return revealOnlineHorseCard(game, session.participantId!, this.serverTime());
+          throw new ApiError('FORBIDDEN', action === 'confirm' ? '只有黑馬本人可以確認挑戰。' : '只有黑馬本人可以開牌。', 403);
+        return action === 'confirm'
+          ? confirmOnlineHorseChallenge(game, session.participantId!, this.serverTime())
+          : revealOnlineHorseCard(game, session.participantId!, this.serverTime());
       }
       return startOnlineHorseBattle(game, this.serverTime(), this.deps.randomBytes);
     });
@@ -1480,8 +1514,10 @@ class AnnualFestivalService {
       if (url.pathname === '/api/competition/choose' && request.method === 'POST') return await this.competitionChoose(request);
       if (url.pathname === '/api/competition/horse-card' && request.method === 'POST') return await this.competitionHorseCard(request);
       if (url.pathname === '/api/competition/horse-reveal' && request.method === 'POST') return await this.competitionHorseTransition(request, 'reveal');
+      if (url.pathname === '/api/competition/horse-confirm' && request.method === 'POST') return await this.competitionHorseTransition(request, 'confirm');
+      if (url.pathname === '/api/competition/horse-outcome' && request.method === 'GET') return await this.competitionHorseOutcome(request);
       if (url.pathname === '/api/competition/horse-start' && request.method === 'POST') return await this.competitionHorseTransition(request, 'start');
-      const knownPath = ['/api/auth/participant', '/api/auth/host', '/api/session', '/api/event/status', '/api/event/check-in', '/api/event/draw', '/api/event/reset', '/api/event/new', '/api/event/rules', '/api/competition/status', '/api/competition/start', '/api/competition/command', '/api/competition/deal', '/api/competition/hand', '/api/competition/choose', '/api/competition/horse-card', '/api/competition/horse-reveal', '/api/competition/horse-start'].includes(url.pathname);
+      const knownPath = ['/api/auth/participant', '/api/auth/host', '/api/session', '/api/event/status', '/api/event/check-in', '/api/event/draw', '/api/event/reset', '/api/event/new', '/api/event/rules', '/api/competition/status', '/api/competition/start', '/api/competition/command', '/api/competition/deal', '/api/competition/hand', '/api/competition/choose', '/api/competition/horse-card', '/api/competition/horse-reveal', '/api/competition/horse-confirm', '/api/competition/horse-outcome', '/api/competition/horse-start'].includes(url.pathname);
       if (knownPath) return errorResponse(new ApiError('METHOD_NOT_ALLOWED', '此方法不被支援。', 405), request, this.env);
       return errorResponse(new ApiError('NOT_FOUND', '找不到要求的路徑。', 404), request, this.env);
     } catch (error) {

@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import { projectCompetition } from '../../shared/online-game';
 import { horseDrawFixture, openFixture, readCompetition, readOnline } from './online-fixtures';
 
-test('horse selection stays hidden until reveal, flips slowly on all screens, resumes after reload and waits for the host', async ({ browser }) => {
+test('horse card auto-flips to the centre, stays secret until owner confirms, then notifies the target', async ({ browser }) => {
   const fixture = horseDrawFixture('e2e-slow-horse-reveal');
   fixture.online.privateHorseDeck = [4, 1, 2, 3, 5, 6, 7, 8];
   fixture.competition = projectCompetition(fixture.online);
@@ -24,22 +24,35 @@ test('horse selection stays hidden until reveal, flips slowly on all screens, re
     const publicPick = await readCompetition(host, drawId);
     expect(publicPick.horseDrawState).not.toHaveProperty('rank');
     expect(publicPick.horseDrawState).not.toHaveProperty('targetId');
+    expect(publicPick.horseDrawState!.revealStartedAt! - publicPick.horseDrawState!.selectedAt).toBe(1000);
+    expect(publicPick.horseDrawState!.revealAt! - publicPick.horseDrawState!.revealStartedAt!).toBe(2400);
     expect(publicPick.horseChallenge).toBeNull();
     await expect(target.locator('[data-horse-target-notice]')).toHaveCount(0);
+    // No reveal button anywhere: the card travels and flips on its own.
+    await expect(horse.locator('button[data-horse-action="reveal"]')).toHaveCount(0);
+    await expect(host.locator('button[data-horse-action="confirm"]')).toHaveCount(0);
     await horse.reload();
-    await expect(horse.locator('button[data-horse-action="reveal"]')).toBeEnabled();
     expect((await readOnline(horse, drawId)).horseDraw?.requestId).toBe(picked.horseDraw?.requestId);
     await expect(horse.locator('[data-horse-card="1"]')).toBeDisabled();
-    await expect(host.locator('button[data-horse-action="reveal"]')).toHaveCount(0);
-    await horse.locator('button[data-horse-action="reveal"]').click();
-    await expect(host.locator('[data-horse-phase="flipping"]')).toBeVisible();
-    await expect(host.locator('[data-horse-result]')).toHaveCount(0);
-    await expect(target.locator('[data-horse-target-notice]')).toHaveCount(0);
-    await expect(host.locator('[data-horse-start-battle]')).toHaveCount(0);
-    const flipping = await readCompetition(host, drawId);
-    expect(flipping.horseDrawState!.revealAt! - flipping.horseDrawState!.revealStartedAt!).toBe(2400);
+    await expect(host.locator('[data-horse-hero]')).toBeVisible();
     await target.reload();
     await expect(target.locator('[data-horse-hero]')).toBeVisible();
+    // Flip completes for everyone, but only the horse sees the result and
+    // the confirm button; the target is not notified yet.
+    await expect(horse.locator('button[data-horse-action="confirm"]')).toBeVisible({ timeout: 10_000 });
+    await expect(horse.locator('[data-horse-result]')).toBeVisible();
+    await expect(horse.locator('[data-horse-announcement]')).toContainText('4');
+    await expect(host.locator('[data-horse-result]')).toHaveCount(0);
+    await expect(target.locator('[data-horse-result]')).toHaveCount(0);
+    await expect(target.locator('[data-horse-target-notice]')).toHaveCount(0);
+    await expect(target.locator('[data-horse-confirm-wait]')).toBeVisible();
+    await expect(host.locator('[data-horse-start-battle]')).toHaveCount(0);
+    const revealed = await readCompetition(host, drawId);
+    expect(revealed.horseDrawState?.phase).toBe('REVEALED');
+    expect(revealed.horseDrawState).not.toHaveProperty('rank');
+    expect(revealed.horseDrawState).not.toHaveProperty('targetId');
+    // Owner confirms: outcome publishes, target is notified, host can start.
+    await horse.locator('button[data-horse-action="confirm"]').click();
     await Promise.all([host, horse, target].map(page => expect(page.locator('[data-horse-result]')).toBeVisible({ timeout: 10_000 })));
     await expect(target.locator('[data-horse-target-notice]')).toContainText('你被黑馬');
     await expect(host.locator('[data-horse-target-notice]')).toHaveCount(0);
@@ -48,6 +61,7 @@ test('horse selection stays hidden until reveal, flips slowly on all screens, re
     await expect(host.locator('[data-horse-target]')).toContainText(/第\s*4\s*名/);
     await expect(host.locator('[data-horse-start-battle]')).toBeEnabled();
     expect((await readCompetition(host, drawId)).status).toBe('HORSE_DRAW');
+    expect((await readCompetition(host, drawId)).horseDrawState?.phase).toBe('CONFIRMED');
     await host.screenshot({ path: 'tmp/qa/horse-reveal-host.png', fullPage: true });
     await target.screenshot({ path: 'tmp/qa/horse-reveal-target.png', fullPage: true });
     await host.locator('[data-horse-start-battle]').click();
@@ -55,7 +69,7 @@ test('horse selection stays hidden until reveal, flips slowly on all screens, re
   } finally { await context.close(); }
 });
 
-test('mobile reduced-motion reveal keeps A as one point and retains the host start gate', async ({ browser }) => {
+test('mobile reduced-motion auto reveal keeps A as one point and retains confirm and host gates', async ({ browser }) => {
   const fixture = horseDrawFixture('e2e-horse-reduced-mobile');
   fixture.online.privateHorseDeck = [1, 2, 3, 4, 5, 6, 7, 8];
   fixture.competition = projectCompetition(fixture.online);
@@ -65,12 +79,14 @@ test('mobile reduced-motion reveal keeps A as one point and retains the host sta
     const horse = await context.newPage();
     await Promise.all([openFixture(host, fixture), openFixture(horse, fixture, { role: 'participant', participantId: 'winnie', displayName: 'Winnie' })]);
     await horse.locator('[data-horse-card="0"]').click();
-    await expect(horse.locator('button[data-horse-action="reveal"]')).toBeEnabled();
-    await horse.locator('button[data-horse-action="reveal"]').click();
+    await expect(horse.locator('button[data-horse-action="confirm"]')).toBeVisible({ timeout: 10_000 });
     await expect(host.locator('[data-horse-start-battle]')).toHaveCount(0);
+    await expect(host.locator('[data-horse-result]')).toHaveCount(0);
+    await horse.locator('button[data-horse-action="confirm"]').click();
     await expect(host.locator('[data-horse-result]')).toBeVisible({ timeout: 10_000 });
     await expect(host.locator('[data-horse-announcement]')).toContainText('1');
     await expect(host.locator('[data-horse-target]')).toContainText(/第\s*1\s*名/);
+    await expect(host.locator('[data-horse-start-battle]')).toBeEnabled();
     const layout = await host.evaluate(() => ({ width: innerWidth, document: document.documentElement.scrollWidth }));
     expect(layout.document).toBeLessThanOrEqual(layout.width + 1);
     await host.screenshot({ path: 'tmp/qa/horse-reveal-320.png', fullPage: true });

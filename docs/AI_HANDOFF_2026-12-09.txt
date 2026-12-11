@@ -1,0 +1,540 @@
+工程部尾牙 圓桌分菜分組系統 AI 交接說明
+整理日期：2026-12-09（Asia/Taipei）
+程式基準：main / 64ba05943f03e686273d0e7bf02e0b0b71d8b4fe
+版本主題：已完成報到、即時分組、均分圓桌、平順動畫及文字可讀性調整。
+
+閱讀目的
+
+這份檔案供下一位 AI 理解已完成的系統，再依使用者接下來提供的遊戲互動細節，提出可實作的修正規格。新的玩法尚未提供，不能把尚未討論的規則視為既定需求。
+
+目前「決戰 21 點 × 黑馬逆襲」是活動名稱；已實作範圍是登入報到、圓桌分菜與分組結果，不是完整的 21 點牌局。尚未實作發牌、要牌／停牌、A 點數、爆牌、莊家規則、回合對戰、比分、黑馬逆襲能力、勝負判定或獎勵流程。
+
+本檔可單獨上傳給其他 AI，使用 UTF-8 純文字。內容不包含實際 PIN、登入密碼、OAuth 代碼、服務帳戶私鑰、pepper 或私人環境設定值。公開網址與專案識別僅用於定位既有系統。
+
+
+一、先掌握這十個事實
+
+1. 固定九位參賽者，加上一個獨立主持人操作席。
+2. 主持人不計入報到人數，也不參與抽籤。
+3. 九人完成報到後，主持人才可啟動分菜。
+4. 結果固定為黑熊、鯉魚、梅花、珍奶各兩人，另有一位黑馬。
+5. 正式結果由 Cloudflare Worker 隨機產生並寫入 Firebase；動畫只是呈現既有結果。
+6. 一輪只產生一份結果，重複點擊、多人同時請求或重新整理都不應重抽。
+7. 動畫有八個持續存在的菜盤；黑馬使用另一個標章，不是第九道旋轉菜盤。
+8. 十個座位已改成精確的 36 度等分；菜盤落點與座位對齊。
+9. 小尺寸順序是「圓桌 → 控制台／個人狀態 → 分組看板 → 今晚怎麼玩」。
+10. 免費架構、已確認的可讀性、完整姓名與動畫穩定性，是後續修改的保留條件。
+
+
+二、專案與部署位置
+
+正式網站：
+https://fit-developer.github.io/annual_festival_card21/
+
+獨立示範模式：
+https://fit-developer.github.io/annual_festival_card21/?demo=1
+
+原始碼：
+https://github.com/FIT-developer/annual_festival_card21
+
+這份交接對應的原始碼快照：
+https://github.com/FIT-developer/annual_festival_card21/tree/64ba05943f03e686273d0e7bf02e0b0b71d8b4fe
+
+整理時已核對此版本的 Pages 部署成功：
+https://github.com/FIT-developer/annual_festival_card21/actions/runs/48202720105
+
+Firebase 專案 ID：fit-annual-festival-card21
+Firebase 控制台：
+https://console.firebase.google.com/project/fit-annual-festival-card21/overview
+
+Worker 名稱：annual-festival-card21-api
+Worker API 基底：
+https://annual-festival-card21-api.fit-festival-a905.workers.dev
+健康檢查：上述基底加上 /api/health
+
+架構：
+  GitHub Pages：靜態前端
+  Firebase Authentication：持續登入與身分驗證
+  Firebase Realtime Database：跨裝置活動狀態同步
+  Cloudflare Workers Free：登入驗證入口與所有活動寫入操作
+
+GitHub Pages 能執行前端 JavaScript，並連到外部 Firebase／Worker；它本身不執行本專案的伺服器邏輯。
+
+免費限制是使用者明確要求：維持 Firebase Spark、Cloudflare Workers Free。不要為了新玩法直接加入 Firebase Cloud Functions、Cloud Run、付費資料庫或其他需要升級計費的服務。免費方案仍有平台額度限制。
+
+既有部署記錄於 2026-12-08 確認 Firebase 未啟用計費；本次整理沒有變更帳務、雲端權限或正式活動資料。
+
+
+三、參賽者、角色與分組規則
+
+固定參賽者名稱與 participantId：
+  Jacky    jacky
+  Brian    brian
+  Berlin   berlin
+  Wei      wei
+  Jimmy    jimmy
+  Jasmine  jasmine
+  Yoro     yoro
+  R2       r2
+  Winnie   winnie
+
+Firebase UID：參賽者為 participant- 加 participantId；主持人為 host-main。
+前端角色：participant 或 host。
+主持人與參賽者使用分開的帳戶。某位員工若同時操作主持台，仍可另用自己的參賽者身分占一個參賽席，不能因此把九人名單減為八人。
+目前沒有自助註冊或動態增員後台；若要改變人數，需一起檢查共同型別、名額、UID 白名單、Rules、圓桌配置及測試。
+
+分組識別與人數：
+  bear        黑熊組  2 人
+  carp        鯉魚組  2 人
+  plum        梅花組  2 人
+  bubble_tea  珍奶組  2 人
+  dark_horse  黑馬    1 人
+
+出賽提示順序固定為：黑熊 → 鯉魚 → 梅花 → 珍奶。
+黑馬目前只有特殊分組身分與視覺標記，尚未定義牌局中的技能或勝負作用。
+每輪配對是隨機結果；示意圖或截圖中的姓名配對，不是固定分組規則。
+
+
+四、目前已完成的使用流程
+
+4.1 首頁與登入
+
+首頁有「我是參賽者」與「我是主持人」兩個入口。
+參賽者在九宮格選自己的名字，輸入四位數字通行碼；介面提示生日使用 MMDD，必須保留開頭的 0。
+主持人通行碼格式為 host 加四位數字。實際有效通行碼由專案持有人提供，本檔不攜帶任何值。
+目前輸入驗證以四位數字格式為主，不是完整的日曆日期有效性檢查。
+
+正式登入經 Worker 驗證後取得 Firebase custom token，再由前端 Firebase SDK 登入。
+參賽者登入成功時完成報到；主持人登入不增加報到數。
+輸入錯誤會留在登入視窗顯示錯誤，沒有通過前不會亮起該席位。
+登入視窗支援關閉、Escape、鍵盤焦點圈限與關閉後焦點返回。
+
+手機與 iPad 是建議情境，不是裝置限制：主持台也能在小螢幕使用。
+
+4.2 報到與等待
+
+圓桌顯示固定座位與姓名，已報到者有狀態標記。
+報到進度只計九位參賽者：0/9 到 9/9。
+報到寫入具冪等性，同一位重複登入／報到不會重複計數。
+不到九人時不能啟動分菜；九人到齊後進入 READY。
+
+「已入席」是本輪報到記錄，不是即時在線人數。登出、關閉頁面或暫時離線不會自動撤銷入席。
+目前沒有退席 API、獨立線上名單或離線逾時踢除規則。
+
+4.3 啟動分菜與同步
+
+只有主持人可以呼叫正式抽籤 API。
+Worker 驗證身分與人數後，以加密亂數進行 Fisher–Yates 洗牌，分配既定的 2/2/2/2/1 名額。
+RTDB ETag 條件寫入處理競爭；多個同時請求只會取得同一個 draw.id 和同一份 assignments。
+結果提交後才播放動畫，不會在動畫中邊轉邊重新抽。
+
+正式模式預留約 1500ms 的同步前置時間，之後是 14000ms 的動畫。點擊後到全數揭曉，不能只按「14 秒」估算；還有網路往返與前置時間。
+示範模式的前置時間是 1200ms，動畫同樣是 14000ms。
+
+4.4 結果展示
+
+八道菜依序送到八位參賽者；最後一位以黑馬標章表示。
+各席姓名牌會顯示自己的菜色，五張分組卡顯示四組配對與黑馬姓名。
+分組結果有固定出賽順序與黑熊組先出賽提示。
+參賽者看到個人分組／座位狀態；主持人看到控制台。
+個人側欄的隊伍區塊在 REVEALED 才顯示；桌上姓名牌與結果卡則依前述抵達／揭曉時間逐步呈現。
+
+4.5 重置
+
+主持人按重置後須再確認。
+正式請求帶 confirm = RESET 與 expectedRound，避免舊畫面重置已變更的輪次。
+成功後 round 加一、清空 checkedIn 與 draw，返回 WAITING。
+既有登入不會被強制登出；仍登入的參賽者可按「報到入座」重新加入新輪。
+目前重置覆蓋同一活動節點，沒有另存前輪歷史分組或戰績。
+
+前端在分菜期間停用重置按鈕。後端 reset 目前檢查主持人、確認字串與輪次，沒有額外禁止 DRAWING 階段重置；若新玩法要求強制禁止或允許中止，需要明確修改 Worker 規則並補驗證。
+
+
+五、三種執行模式要分清楚
+
+live：正式 Firebase／Worker 模式。
+  跨裝置同步；登入由後端驗證；所有活動寫入走 Worker。
+  Firebase Auth 使用 browserLocalPersistence，重新整理可保留登入。
+
+demo：必須明確使用 ?demo=1。
+  不驗證正式帳戶，也不寫入 Firebase。
+  活動保存在 localStorage 的 festival:demo:event:v1。
+  登入角色保存在 sessionStorage 的 festival:demo:session:v1。
+  同一瀏覽器設定檔、同一來源的分頁可經 BroadcastChannel／storage 事件同步活動；不是跨手機同步。
+  主持人可明確按「填入示範座位」補滿九人，沒有進頁自動補滿。
+  測試通行碼與正式通行碼是不同概念，不能由 demo 登入成功推論正式驗證成功。
+
+unconfigured：正式公開設定不完整時的模式。
+  顯示尚未開放訊息與示範入口，不會默默把正式流程當成 Firebase 已接通。
+
+「即時同步」與「示範模式・此裝置同步」badge 表示目前運作模式，不是完整的連線品質或所有人在線偵測。
+
+
+六、資料契約與狀態機
+
+活動節點：events/annual-festival
+私人限流資料：private/rateLimits/...
+
+型別的來源是 shared/domain.ts。核心結構如下，時間一律為 Unix 毫秒：
+
+  type Phase = 'WAITING' | 'READY' | 'DRAWING' | 'REVEALED';
+  type Role = 'participant' | 'host';
+  type ParticipantId = 'jacky' | 'brian' | 'berlin' | 'wei' | 'jimmy'
+                     | 'jasmine' | 'yoro' | 'r2' | 'winnie';
+  type GroupId = 'bear' | 'carp' | 'plum' | 'bubble_tea' | 'dark_horse';
+
+  interface EventSnapshot {
+    id: string;
+    title: string;
+    phase: Phase;
+    round: number;
+    checkedIn: Partial<Record<ParticipantId, { checkedInAt: number }>>;
+    draw: null | {
+      id: string;
+      assignments: Record<ParticipantId, GroupId>;
+      startedAt: number;
+      revealAt: number;
+    };
+    updatedAt: number;
+  }
+
+  interface Session {
+    role: Role;
+    participantId?: ParticipantId;
+    displayName: string;
+  }
+
+正常狀態走向：
+  WAITING → 第九人報到 → READY → 主持人啟動 → DRAWING → 到達 revealAt → REVEALED
+  主持人確認重置 → round + 1，回到 WAITING
+
+round 是分菜輪次，不是未來 21 點牌局局數或競賽回合。
+DRAWING 是分菜動畫階段，不是發牌／要牌的通用遊戲階段。
+未來若有實際牌局，應另外設計 game／match 狀態，避免直接混用這兩個概念。
+
+前端 visiblePhase 會依 serverNow 與 revealAt 推導揭曉，不能因伺服器欄位短暫仍是 DRAWING 就重播。
+正式 client 在揭曉時間後呼叫 status；Worker 可將已鎖定的結果階段保存成 REVEALED。
+src/services/event-order.ts 以 round、updatedAt 及揭曉防倒退規則，拒絕過期 HTTP／即時快照覆蓋新狀態。
+登入身分切換另有監聽 generation 防護，避免上一個登入者的遲到資料污染新 session。
+
+
+七、API 與權限邊界
+
+API 基底見第二節。除登入與健康檢查外，下列請求使用 Firebase ID token 作 Bearer token。
+
+  GET  /api/health
+    回 ok、configured；主要檢查後端必要設定是否齊全，不是每一項 Firebase 上游操作的實測。
+
+  POST /api/auth/participant
+    body：participantId、credential（四位數字字串）。
+    成功回 customToken、session、serverTime，並完成報到。
+
+  POST /api/auth/host
+    body：credential（主持人格式）。
+    成功回 customToken、session、serverTime，不占參賽者席位。
+
+  GET  /api/session
+    由後端確認目前身分，回 session 與 serverTime。
+
+  GET  /api/event/status
+    已登入成員可讀活動；到時可保存 REVEALED。
+    回 event、serverTime。
+
+  POST /api/event/check-in
+    只允許參賽者；用 token 身分決定要報到的 participantId。
+    回 event、serverTime。
+    正式後端目前沒有分菜 phase guard；若直接呼叫可補入缺少的報到記錄，已有 draw 時保留 phase。
+    demo 在已有 draw 時不再補報到。正常抽籤前已要求九人到齊，但這是兩種 client 的邊界差異。
+
+  POST /api/event/draw
+    只允許主持人，九人須到齊；重複請求返回已產生的結果。
+    回 event、serverTime。
+
+  POST /api/event/reset
+    只允許主持人。
+    body：{ confirm: 'RESET', expectedRound: 目前輪次 }。
+    回 event、serverTime。
+
+錯誤回應包含 error.code／error.message；前端顯示可理解的錯誤資訊。
+PIN／生日先經 Worker 以 UID 與伺服端 pepper 導出 opaque password，再向 Firebase Authentication 驗證；不把原始生日寫到 RTDB。
+角色依固定 UID 白名單確認，不能只相信前端傳入的 role 或任意 custom claim。
+
+登入限流是 RTDB 持久化的兩組獨立額度：每個身分與每個 IP。
+目前五分鐘內：參賽者身分 5 次、主持人身分 10 次、共用 IP 100 次；共用會場 Wi-Fi 的九人加主持人需有足夠餘裕。
+條件寫入最多重試 6 次。請不要把限流改成僅存在 Worker isolate 記憶體。
+目前 JSON 請求上限 16KiB，活動資料上限 64KiB；新增牌局歷史時需評估資料節點與大小，不能無限制塞回同一活動物件。
+
+資料庫 Rules：
+  - client 直接寫入一律禁止；Worker 以伺服器權限執行活動更新。
+  - checkedIn 子節點可在未登入時讀取，供報到名單顯示。
+  - 完整活動只開放既定九個 participant UID 與 host-main。
+  - private 區域不對一般 client 開放。
+
+對後續遊戲很重要的現況：DRAWING 開始時 assignments 已寫入完整活動，已登入成員可讀到整份分組；逐步揭曉是 UI 時間表，不是保密機制。若新玩法要隱藏手牌、底牌或未公開抽牌，必須重新設計伺服端私有狀態及分角色讀取方式，不能只把前端元素隱藏。
+
+
+八、已校正的圓桌位置規則
+
+座位、菜盤及姓名偏好位置統一由 src/components/table-layout.ts 推導。
+座標使用 table-stage 的百分比，中心是 (50, 50)，不是以桌面圖案的寬度當百分比基準。
+
+十席每隔 36 度；主持人在正上方，順時針順序是：
+  主持人 → Winnie → R2 → Yoro → Jasmine → Jimmy → Wei → Berlin → Brian → Jacky
+Jimmy 位於正下方。
+
+公式：angle = -90 度 + index × 36 度。
+  椅子圓周半徑：46%。
+  菜盤／黑馬標章圓周半徑：27%，角度對齊自己的座位。
+  姓名牌偏好圓周半徑：52.5%，再依實際文字尺寸與邊界避讓。
+
+主持人不拿菜盤。九個參賽者落點沿十席配置排列，主持人對應的菜盤扇區留空；這不是九人另排 40 度圓環。
+PARTICIPANTS 的原始資料順序與圓桌順時針順序不同。需要定位時讀 SEAT_LAYOUT，不要直接用 PARTICIPANTS 陣列 index 代替。
+
+姓名牌用自然內容寬度，量測字型載入與 ResizeObserver 變化後避讓；不能用省略號裁切完整姓名。
+姓名牌可使用桌面外緣的有限留白，但需留在頁面安全範圍；椅子固定、姓名牌可微調。
+compact 模式依 stage 寬度小於 420px 判斷，隱藏的是姓名旁的裝飾頭像，不是姓名或狀態。
+姓名字級目前 15px，分組／角色 12px；姓名牌最小高度 55px，compact 最小寬度 58px，實際內容可撐開。
+
+菜盤和姓名牌的碰撞檢查包含每個人可能成為黑馬的情況；黑馬標章最小尺寸較大，不能只測一般菜盤。
+姓名定位會在量測尺寸沒有變化時跳過重算，避免單純 resize 通知造成多餘工作。
+
+
+九、動畫與時間同步的完成狀態
+
+共同時間表由 shared/domain.ts 與 src/components/animation.ts 定義。
+以 startedAt 為零點：
+  0–4000ms：中央轉盤轉三圈，八個菜盤在內圈旋轉。
+  菜盤初始內圈半徑：18%，八個盤子等角度排列。
+  第 i 個盤子出發時間：4000 + i × 1000ms，i 為 0–7。
+  每個盤子飛行 1200ms，沿既有平滑曲線到達固定落點。
+  最後一個盤子於 12200ms 到達。
+  五張結果卡揭曉時間：12200、12550、12900、13250、13600ms。
+  總動畫結束：14000ms。
+  黑馬不參加八盤旋轉，最後依其專屬時間顯示標章。
+
+椅子與座位不跟著轉，只有中央轉盤、菜盤位置與展示效果移動。
+八個菜盤 DOM 節點在同一輪動畫期間持續存在，不使用疊加假盤或重建 DOM 的方式假裝飛行。
+
+目前連續運動使用原生 Web Animations API，實作在 src/components/plate-motion.ts：
+  - 由既有時間函式產生 transform keyframes。
+  - 只有移動區間約按 60Hz 取樣，靜止區間以端點保留。
+  - 菜盤固定 left: 0、top: 0；位置以 transform 移動，不逐幀改 left/top。
+  - 每個 transform 保留菜盤自身的 translate(-50%, -50%) 置中。
+  - 百分比先依 stage 實際像素尺寸換算，不能再額外套一次 50% 位置偏移。
+  - 尺寸真正改變時重建軌跡，並 seek 到同一個伺服器時間點。
+  - 照顧未來開始時間、重新整理、切回分頁及減少動態效果。
+  - 每 250ms 檢查一次時鐘差，偏差大於 100ms 才校正，平時不反覆重啟軌跡。
+  - 換輪、重置、偏好改變或卸載時取消原動畫與計時器。
+
+React 的語意狀態更新約每 100ms 一次，用於百分比、姓名分組與結果卡；不再每一幀更新整個 GameShell。
+正式 serverNow 結合 Firebase 時差與 API 回傳時間校正，不能把各裝置 Date.now() 當成一致的共同時鐘。
+動畫期間原生軌跡覆蓋靜態落點樣式；結束後仍有正確靜態目標，避免取消動畫後跳回中心。
+進度條也改用 scaleX，移除重複觸發的 left/top 與轉盤 80ms transition。
+
+動畫優化階段曾在相同 Chrome 四倍 CPU 限速條件比較正式建置：排版次數 493→106、腳本時間約 1.697→0.425 秒。這是該次模擬量測，不是所有裝置的 FPS 保證，也不是 Safari 實機測試。
+
+
+十、目前 UI／UX 必須保留的調整
+
+10.1 小尺寸操作順序
+
+寬度 820px 以下：
+  圓桌 → 主持控制台／參賽者個人狀態 → 五隊分組看板 → 今晚怎麼玩。
+開始分菜不必先滑過五張分組結果卡；玩法說明不能因小螢幕被隱藏。
+桌機：圓桌與結果位於主要欄，控制台與玩法說明位於側欄。
+分組卡依可用容器寬度換欄，小尺寸為兩欄，黑馬卡使用完整一列。
+
+10.2 完整名稱與 badge
+
+姓名、同步模式 badge、輪次等以文字自然撐開；空間不足時調整父層排列／換行。
+不要重新加入 ellipsis、固定 120px 裁切或會吞掉文字的 overflow:hidden。
+手機頂部保留至少約 24px 留白與 safe-area 考量，標題不能貼住螢幕上緣。
+
+10.3 手機桌面尺寸穩定
+
+圓桌高度預算使用 100svh，避免使用會隨手機工具列收合變動的 100dvh。
+真實寬度／橫直向變化仍須重新配置；不能透過禁止使用者縮放來解決問題。
+主要 stage 仍是正方形、最大 640px。
+821px 以上使用穩定高度減 330px 的尺寸上限，最小預算 320px，再受容器寬度限制。
+600px 以下目前以穩定高度減 380px 保留放大文字的空間，最小預算 280px，再受容器寬度限制。
+600px 文字版曾出現底部姓名牌超出約 4px，已補足空間；後續加大文字仍要重新量測整體高度。
+
+10.4 文字與首頁背景
+
+目前主要區塊標題約 20–24px；主要副文 14px；密集 badge／註記多為 12–13px。
+入口按鈕：18px 主文字、14px 副文字。
+分組卡：18px 組名、14px 說明、16px 成員姓名。
+圓桌姓名為 15px，避免單純把所有密集標籤都加到同一字級而互相碰撞。
+
+主要文字色：#553428。
+次要文字色：#745446。
+副文／註記色：#7d6253，已加深，不使用早期很淡的棕灰色。
+綠色狀態也已加深；黑馬說明、輸入提示與未揭曉成員文字都有個別調整。
+組別現行色票以 src/index.css 的 --group-color／--group-bg 為準；shared/domain.ts 的 color 資料欄位不等於最新 UI 色票，避免直接覆蓋已調整的文字對比。
+
+小尺寸首頁「決戰 21 點」「× 黑馬逆襲」各占完整一行。
+820px 以下介紹區有淡奶白色底框；600px 以下標題加細白邊及陰影，避免紅色布幕吃掉文字。
+介紹文字保留原意，使用平衡換行；不把中文字直接烘焙在圖片裡。
+
+10.5 視覺資產
+
+桌子、椅子、名牌與多數裝飾由 HTML/CSS 繪製。
+public/assets/mascots.png 是透明吉祥物圖集，三欄兩列：
+  第一列：黑熊、鯉魚、梅花。
+  第二列：珍奶、黑馬、透明空格。
+姓名、中文菜名、狀態與按鈕文字是 HTML，可調整而不需重新產生圖片。
+早期示意圖可能有生成錯字或人數不一致，實作應以這份程式現況與後續確認規則為準。
+
+
+十一、程式檔案導覽
+
+shared/domain.ts
+  角色、九位參賽者、組別、活動 schema、分配數量與共同動畫長度。
+
+src/App.tsx
+  登入／登出、活動監聽、主畫面、主持人／參賽者分支、重置確認、100ms 語意時鐘。
+src/components/Landing.tsx
+  首頁入口、兩行主標與介紹文字。
+src/components/AuthModal.tsx、Modal.tsx
+  選姓名／通行碼、角色切換、焦點控制、確認視窗。
+src/components/HostControls.tsx
+  報到進度、啟動分菜、明確的 demo 補位、重置按鈕。
+src/components/TableScene.tsx
+  固定座位、八盤呈現、黑馬標章、姓名狀態、動畫與語意的整合。
+src/components/table-layout.ts
+  等分座位、菜盤落點與姓名偏好圓周；位置調整的單一來源。
+src/components/name-layout.ts
+  量測自然文字尺寸、碰撞避讓與不必要重算的抑制。
+src/components/animation.ts
+  時間表、旋轉與飛行的純函式、減少動態效果偏好。
+src/components/plate-motion.ts
+  原生動畫 keyframes、共同時鐘同步、大小改變／背景切回／清理。
+src/components/GroupCards.tsx
+  四組配對、黑馬、逐步揭曉及固定出賽順序。
+src/index.css
+  版面、斷點、字級與對比、圓桌與菜盤樣式、手機標題底框。
+
+src/services/game-client.ts
+  live／demo 共用介面。
+src/services/client.ts
+  Firebase Auth 持續登入、Worker API、RTDB 監聽、時鐘與正式狀態同步。
+src/services/demo.ts
+  明確的本機示範資料與同來源分頁同步。
+src/services/event-order.ts
+  過期快照與階段倒退防護。
+
+worker/src/index.ts
+  身分驗證、HMAC 憑證、角色授權、登入限流、CAS 抽籤／重置及 API。
+firebase/database.rules.json
+  前端可讀範圍與禁止直接寫入。
+worker/wrangler.jsonc
+  Worker 設定；實際 secrets 不在此檔。
+.github/workflows/ci-pages.yml
+  前端測試、建置與 GitHub Pages 部署。
+
+docs/setup.md、docs/operations.md、docs/deployment.md
+  既有設定與維運說明；涉及最新動畫／字體細節時，以現行 source 與本份日期版本核對。
+
+
+十二、開發、測試與部署
+
+執行環境：Node.js 24.12.0 以上；.nvmrc 與 .node-version 目前都是 24.12.0。
+主要套件：React 19、TypeScript 5.9、Vite 8、Firebase Web SDK 13、Wrangler 4；具體解析版本以 package-lock.json 為準。
+Firebase Admin SDK 用在本機管理腳本，不放進瀏覽器 bundle；Worker 以 REST／簽章方式與 Firebase 溝通。
+
+一般本機指令：
+  npm ci
+  npm run dev
+  npm test
+  npm run typecheck
+  npm run build
+  npm run test:e2e
+
+本機預設網址：
+  http://127.0.0.1:5173/annual_festival_card21/
+示範時加上 ?demo=1，可在不持有正式私鑰的情況檢查前端互動。
+Vite base path 是 /annual_festival_card21/，不要把靜態資產路徑改成只在根目錄網站才有效的寫法。
+
+Playwright 目前設定使用 macOS 已安裝的 Google Chrome 路徑。換開發環境時需調整 executablePath 或測試環境，不能假設任何機器直接跑都會找到相同位置。
+
+設定分類：
+  .env.local：前端公開設定；本機檔案不進 Git。
+  GitHub repository variables：VITE_FIREBASE_API_KEY、VITE_FIREBASE_AUTH_DOMAIN、
+    VITE_FIREBASE_DATABASE_URL、VITE_FIREBASE_PROJECT_ID、VITE_FIREBASE_APP_ID、VITE_API_BASE_URL。
+  worker/.dev.vars、secrets/：私人後端／管理設定；不附在這份交接檔。
+  Cloudflare Worker secrets：正式後端機密。
+
+CREDENTIAL_PEPPER 需保留一致；任意更換會讓既有 opaque password 對照失效。
+不要把私鑰、token、生日或實際通行碼貼入程式、issue、交接檔或 git。
+
+前端部署：main push → CI 安裝套件、執行 npm test、檢查公開設定、TypeScript/Vite 建置 → 上傳 Pages artifact → 獨立 deploy job 發布。
+CI 目前不自動執行 Playwright 瀏覽器測試；不能把 Actions 成功解讀成所有手機實機已驗證。
+只改前端字體、版面或動畫，通常不需重新部署 Worker。
+
+後端程式變更：npm run worker:deploy:free。
+只更新 Worker 程式並保留既有 secrets，可使用該指令的 --skip-secrets 選項。
+這是實際發布操作，不是測試指令。
+
+管理工具：
+  setup:check：檢查設定是否完整。
+  free:check：檢查 repository 的免費架構設定，不等於查驗雲端帳務。
+  setup:firebase：建立缺少的帳戶／活動並發布 Rules，會接觸正式後端。
+  credentials:update：更新個別帳戶憑證，使用 stdin 提供值。
+純互動討論不需要重新建立 Firebase 專案、重跑正式 seed 或重設所有 PIN。
+
+
+十三、已做驗證與實際限制
+
+測試庫目前有七個 Vitest 檔案、36 個案例；四個 Playwright 檔案、12 個案例。
+backend.test.ts 使用注入的 FakeFirebase；Playwright 走獨立 demo，不等於直接操作正式服務。正式 Firebase／Worker 的整合驗證來自部署階段的操作紀錄，見 docs/deployment.md，不能單憑 npm test 通過推論正式雲端連線也已重測。
+
+已分項驗證：
+  - 登入錯誤、鍵盤焦點、重新整理保留身分。
+  - 報到冪等性、九人門檻、參賽者不能抽籤、競爭請求取得同一結果。
+  - 四組各兩人加一位黑馬，固定主持人不參賽。
+  - 動畫時間連續、原生軌跡、未來開始時間、重新載入、尺寸改變、時鐘修正。
+  - 減少動態效果取消連續運動並落在正確位置。
+  - 每位參賽者可能成為黑馬時，菜盤／標章與姓名牌仍不碰撞。
+  - 小尺寸控制台在結果前、玩法說明持續顯示。
+  - 姓名不省略、badge 撐開、文字與菜盤不裁切。
+  - 主副文字層次、首頁兩行標題、淡白背景與白邊。
+
+響應式檢查包括：
+  1440×1000、1024×768、900×1000、821×1180、820×1180、768×1024、
+  600×900、430×932、390×844、360×844、320×844、844×390。
+九種黑馬完整圖案碰撞測試另覆蓋 320、390、821、1440px。
+
+正式 Firebase／Worker 曾完成登入、跨隔離瀏覽器同步、並發抽籤及重置驗證。
+最近的動畫／字體更新主要使用獨立 demo 資料驗證，沒有為排版測試重抽或重置正式活動。
+最近字體版重新跑過受影響的響應式、黑馬配置與觸控測試，以及 36 個單元測試、型別檢查與建置。
+
+瀏覽器驗證使用 Chrome 與觸控／視覺視窗模擬。CDP 視窗縮放能檢查佈局與縮放保持分離，但不等於 Safari 真實網址列動畫或所有實機都驗證過。
+tmp/qa/ 等資料夾有本機截圖／量測記錄，但被 Git 忽略，其他人 clone 儲存庫不一定取得這些檔案。
+本次交接沒有查詢即時報到人數或修改當前輪次；不要把早期「驗證後已重置」記錄當成現在仍是 0/9。
+
+
+十四、接下來新遊戲互動需要補上的資訊
+
+以下尚未定案，應依使用者下一份說明討論，不要自行填成現有功能：
+
+1. 每組兩人如何共同操作：一人一手牌、共同一手牌，還是輪流決策？
+2. 主持人操作範圍：發牌、開始回合、確認結果、補救離線，各由誰決定？
+3. 21 點規則：牌組、A／J／Q／K、要牌／停牌、爆牌、平手、莊家條件。
+4. 黑馬何時介入、可以做什麼、技能限制與勝負影響。
+5. 固定出賽順序如何接入牌局；一場幾輪，何時換下一組？
+6. 分數、獎勵、排名、重賽、棄權、逾時及斷線處理。
+7. 哪些資訊各角色可看、哪些需保密；需要哪些新的伺服端節點與 API？
+8. 新玩法完成後保留哪些歷史紀錄，哪些重置會清除？
+
+建議下一位 AI 在收到細節後，提供能交回開發端的修正規格：
+  A. 現況保留／需要修改／新增功能的對照。
+  B. 每個操作的角色、前置條件、狀態轉移、資料寫入與畫面回饋。
+  C. 明確列出的未決問題與規則衝突，不把推測混入已確認需求。
+  D. 前端、Worker、資料庫 Rules、共同型別各需變動的範圍。
+  E. 可驗收的正常情境與重複點擊、多人同時操作、斷線重連、重整等邊界情境。
+
+正式新互動的共同狀態要由後端驗證並持久化同步；不能只存在 React、本機 localStorage 或 Worker isolate 記憶體。保密的牌局資料要另訂讀取權限。
+
+既有報到／分組流程可以作為新遊戲的前置階段。新增牌局互動時，優先延用正式結果與角色授權，並保留已確認的均分位置、完整文字、手機操作順序與平順動畫；若新玩法確實要求改動，應在變更規格中明確說明。
+
+文件結束。

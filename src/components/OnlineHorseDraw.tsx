@@ -8,6 +8,7 @@ import { AlertTriangle, Clock3, LockKeyhole, Sparkles, Trophy } from 'lucide-rea
 import type { Competition } from '../../shared/competition';
 import { PARTICIPANTS, type ParticipantId, type Session } from '../../shared/domain';
 import type { GameClient } from '../services/game-client';
+import type { HorseOutcome } from '../../shared/online-game';
 import { CardBack } from './OnlineMatch';
 import { usePrefersReducedMotion } from './animation';
 import '../online-horse.css';
@@ -17,18 +18,22 @@ import '../online-horse.css';
  * server state. The optional shape lets this component remain readable while
  * older demo snapshots (which only have horseChallenge) are still around.
  *
- * `rank` and `targetId` are only trusted for the FLIPPING/REVEALED phases. A
- * DRAWN snapshot must never reveal the private permutation to the browser.
+ * `rank` and `targetId` only appear in the public snapshot at CONFIRMED.
+ * Before that the horse owner renders the flipping front face from the
+ * private outcome API; everyone else sees a concealed front until the
+ * owner confirms and the challenged participant is notified.
  */
 interface HorseDrawState {
-  phase: 'DRAWN' | 'FLIPPING' | 'REVEALED';
+  phase: 'DRAWN' | 'FLIPPING' | 'REVEALED' | 'CONFIRMED';
   cardIndex: number;
   selectedAt: number;
   revealStartedAt?: number;
   revealAt?: number;
   revealedAt?: number;
+  confirmedAt?: number;
   rank?: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
   targetId?: ParticipantId;
+  battleStartedAt?: number;
 }
 type HorseCompetition = Competition & { horseDrawState?: HorseDrawState | null };
 
@@ -49,7 +54,7 @@ function isHorseDrawState(value: unknown): value is HorseDrawState {
   const state = value as Partial<HorseDrawState>;
   const cardIndex = state.cardIndex;
   return (
-    (state.phase === 'DRAWN' || state.phase === 'FLIPPING' || state.phase === 'REVEALED') &&
+    (state.phase === 'DRAWN' || state.phase === 'FLIPPING' || state.phase === 'REVEALED' || state.phase === 'CONFIRMED') &&
     Number.isInteger(cardIndex) &&
     (cardIndex as number) >= 0 &&
     (cardIndex as number) < 8 &&
@@ -139,9 +144,9 @@ function useServerClock(
           ? (selectedAt as number) + DRAW_ANIMATION_MS
           : undefined;
       const flipEnds =
-        (phase === 'FLIPPING' || phase === 'REVEALED') && Number.isFinite(revealAt)
+        phase !== 'SELECTING' && phase !== 'CONFIRMED' && Number.isFinite(revealAt)
           ? revealAt
-          : (phase === 'FLIPPING' || phase === 'REVEALED') && Number.isFinite(revealStartedAt)
+          : phase !== 'SELECTING' && phase !== 'CONFIRMED' && Number.isFinite(revealStartedAt)
             ? (revealStartedAt as number) + REVEAL_ANIMATION_MS
             : undefined;
       const animationActive =
@@ -176,15 +181,14 @@ function useServerClock(
   return now;
 }
 
-function phaseStep(phase: HorseDrawState['phase'] | 'SELECTING', complete: boolean) {
-  if (phase === 'SELECTING') return 0;
-  if (phase === 'DRAWN') return 1;
-  if (phase === 'FLIPPING' && !complete) return 2;
-  return 3;
+function phaseStep(phase: HorseDrawState['phase'] | 'SELECTING', confirmed: boolean, flipDone: boolean) {
+  if (phase === 'SELECTING' || phase === 'DRAWN') return 0;
+  if (!flipDone) return 1;
+  return confirmed ? 3 : 2;
 }
 
 function phaseOrder(phase: HorseDrawState['phase']) {
-  return phase === 'REVEALED' ? 3 : phase === 'FLIPPING' ? 2 : 1;
+  return phase === 'CONFIRMED' ? 4 : phase === 'REVEALED' ? 3 : phase === 'FLIPPING' ? 2 : 1;
 }
 
 /** Prefer a just-confirmed action over a stale realtime snapshot. */
@@ -216,6 +220,7 @@ export function OnlineHorseDraw({
   client: GameClient;
 }) {
   const revealClient = client as HorseRevealClient;
+  const [privateOutcome, setPrivateOutcome] = useState<HorseOutcome | null>(null);
   const reducedMotion = usePrefersReducedMotion();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -245,7 +250,7 @@ export function OnlineHorseDraw({
   const selectionConfirmed = Boolean(state || challenge);
   const selectedAt = state?.selectedAt ?? pendingSelection?.selectedAt ?? challenge?.drawnAt;
   const phase: HorseDrawState['phase'] | 'SELECTING' = state?.phase ??
-    (challenge ? 'REVEALED' : hasSelection ? 'DRAWN' : 'SELECTING');
+    (challenge ? 'CONFIRMED' : hasSelection ? 'DRAWN' : 'SELECTING');
   const revealStartedAt = state?.revealStartedAt;
   const revealAt =
     state?.revealAt ??
@@ -255,26 +260,28 @@ export function OnlineHorseDraw({
     hasSelection && (selectedAt === undefined || now >= selectedAt + DRAW_ANIMATION_MS);
   const revealComplete =
     hasSelection &&
-    (phase === 'REVEALED' ||
-      (phase === 'FLIPPING' && revealAt !== undefined && now >= revealAt)) &&
-    (revealAt === undefined || now >= revealAt);
-  const rank = state?.rank ?? (revealComplete ? challenge?.rank : undefined);
-  const targetId = state?.targetId ?? (revealComplete ? challenge?.targetId : undefined);
+    phase !== 'SELECTING' &&
+    (phase === 'REVEALED' || phase === 'CONFIRMED' ||
+      (revealAt !== undefined && now >= revealAt));
+  const confirmed = phase === 'CONFIRMED' || Boolean(state?.confirmedAt) || Boolean(challenge);
+  const publicRank = confirmed ? state?.rank ?? challenge?.rank : undefined;
+  const publicTargetId = confirmed ? state?.targetId ?? challenge?.targetId : undefined;
+  const rank = publicRank ?? (owner ? privateOutcome?.rank : undefined);
+  const targetId = publicTargetId ?? (owner ? privateOutcome?.targetId : undefined);
   const legacyResult = !state && Boolean(challenge?.rank && challenge.targetId);
-  const resultVisible = revealComplete || legacyResult;
-  const frontRank = rank ?? (legacyResult ? challenge?.rank : undefined);
+  const resultVisible = confirmed && (Boolean(publicRank && publicTargetId) || legacyResult);
+  const ownerResultVisible = owner && revealComplete && Boolean(rank && targetId);
+  const frontRank = confirmed ? publicRank ?? challenge?.rank : owner ? privateOutcome?.rank : undefined;
   const flipProgress =
-    phase === 'FLIPPING'
-      ? revealStartedAt === undefined
+    phase === 'REVEALED' || phase === 'CONFIRMED'
+      ? 1
+      : revealStartedAt === undefined
         ? 0
         : clamp(
             (now - revealStartedAt) /
               (revealAt ? revealAt - revealStartedAt : REVEAL_ANIMATION_MS),
-          )
-      : phase === 'REVEALED' && (revealAt === undefined || now >= revealAt)
-        ? 1
-        : 0;
-  const visualFlipProgress = reducedMotion ? (resultVisible ? 1 : 0) : flipProgress;
+          );
+  const visualFlipProgress = reducedMotion ? (revealComplete ? 1 : 0) : flipProgress;
   const drawProgress =
     !hasSelection || selectedAt === undefined
       ? hasSelection
@@ -302,9 +309,24 @@ export function OnlineHorseDraw({
     selected.current = null;
     setConfirmedDrawState(null);
     setConfirmedChallenge(null);
+    setPrivateOutcome(null);
     setPendingSelection(null);
     setError('');
   }, [competition.id]);
+
+  useEffect(() => {
+    if (!owner || !hasSelection || confirmed) return;
+    let cancelled = false;
+    const load = () => {
+      client.getHorseOutcome(competition.drawId)
+        .then((outcome) => { if (!cancelled && outcome) setPrivateOutcome(outcome); })
+        .catch(() => {});
+    };
+    load();
+    const onVisibility = () => { if (document.visibilityState === 'visible') load(); };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => { cancelled = true; document.removeEventListener('visibilitychange', onVisibility); };
+  }, [client, competition.drawId, owner, hasSelection, confirmed, phase]);
 
   useLayoutEffect(() => {
     if (!hasSelection || selectedIndex === undefined || !heroRef.current) {
@@ -365,24 +387,24 @@ export function OnlineHorseDraw({
     }
   }
 
-  async function reveal() {
-    if (!owner || busy || !hasSelection || phase !== 'DRAWN' || !drawComplete) return;
+  async function confirm() {
+    if (!owner || busy || !revealComplete || confirmed) return;
     setBusy(true);
     setError('');
     try {
-      const updated = await revealClient.revealHorseCard(competition);
+      const updated = await revealClient.confirmHorseChallenge(competition);
       const updatedState = horseDrawState(updated);
       if (updatedState) setConfirmedDrawState(updatedState);
       setConfirmedChallenge(updated.horseChallenge);
     } catch (e) {
-      setError(e instanceof Error ? e.message : '開牌尚未確認，請稍後再試。');
+      setError(e instanceof Error ? e.message : '確認尚未完成，請稍後再試。');
     } finally {
       setBusy(false);
     }
   }
 
   async function startBattle() {
-    if (session.role !== 'host' || busy || !resultVisible) return;
+    if (session.role !== 'host' || busy || !confirmed) return;
     setBusy(true);
     setError('');
     try {
@@ -400,10 +422,11 @@ export function OnlineHorseDraw({
       ? `translate(${travel.x * (1 - drawProgress)}px, ${travel.y * (1 - drawProgress)}px) scale(${travel.scale + (1 - travel.scale) * drawProgress})`
       : undefined;
   const flipperTransform = `translateY(${-10 * visualFlipProgress}px) rotateY(${180 * visualFlipProgress}deg)`;
-  const step = phaseStep(phase, resultVisible);
-  const showRevealAction = owner && selectionConfirmed && phase === 'DRAWN' && drawComplete;
-  const showStartAction = session.role === 'host' && resultVisible;
+  const step = phaseStep(phase, confirmed, revealComplete);
+  const showConfirmAction = owner && selectionConfirmed && revealComplete && !confirmed;
+  const showStartAction = session.role === 'host' && confirmed;
   const targetNotice =
+    confirmed &&
     resultVisible &&
     Boolean(targetId) &&
     session.role === 'participant' &&
@@ -411,22 +434,26 @@ export function OnlineHorseDraw({
   const stageTitle =
     phase === 'SELECTING'
       ? `${horseName}，請選一張牌`
-      : phase === 'DRAWN'
-        ? drawComplete
-          ? '牌已抽出，準備好揭曉了嗎？'
-          : '你選中的牌，正在抽出…'
-        : phase === 'FLIPPING' && !resultVisible
-          ? '命運，正在翻開…'
-          : '挑戰對手，正式揭曉';
+      : !drawComplete
+        ? '你選中的牌，正在移到中央…'
+        : !revealComplete
+          ? '命運，正在緩慢翻開…'
+          : confirmed
+            ? '挑戰對手，正式公布'
+            : owner
+              ? '牌已翻開，確認後通知對手'
+              : `等待 ${horseName} 確認挑戰`;
   const actionCaption =
     phase === 'SELECTING'
       ? '由黑馬本人抽牌，其他人一起觀看'
-      : phase === 'DRAWN'
-        ? '黑馬本人按「開牌」，全員一起看結果'
-        : resultVisible
+      : !revealComplete
+        ? '牌會自動移到中央並緩慢轉開，不用再按開牌'
+        : confirmed
           ? '停留在結果畫面，等待主持人宣布開戰'
-          : '牌面翻正後，再公布挑戰對手';
-  const timingCaption = '抽出約 1 秒 · 翻面約 2.4 秒 · 揭曉後停留';
+          : owner
+            ? '按「確認」後，被挑戰者才會收到挑戰通知'
+            : `等待 ${horseName} 按「確認」，確認後才公布挑戰對手`;
+  const timingCaption = '移到中央約 1 秒 · 緩慢翻面約 2.4 秒 · 黑馬確認後公布';
 
   return (
     <section
@@ -439,6 +466,7 @@ export function OnlineHorseDraw({
       data-horse-draw-progress={drawProgress.toFixed(3)}
       data-horse-reveal-progress={visualFlipProgress.toFixed(3)}
       data-horse-reveal-at={revealAt ?? undefined}
+      data-horse-confirmed={confirmed ? 'true' : 'false'}
       aria-label="黑馬抽取挑戰名次"
     >
       <header className="competition-stage-heading oh-heading">
@@ -453,7 +481,7 @@ export function OnlineHorseDraw({
       </header>
 
       <ol className="oh-steps" aria-label="揭曉流程">
-        {['抽出牌背', '本人開牌', '慢翻 180°', '公布對手'].map((label, index) => (
+        {['抽牌移到中央', '緩慢轉開', '黑馬確認', '公布對手'].map((label, index) => (
           <li
             aria-current={index === step ? 'step' : undefined}
             className={index < step ? 'is-complete' : undefined}
@@ -539,16 +567,16 @@ export function OnlineHorseDraw({
               <div
                 className="oh-face oh-face--back"
                 data-horse-back
-                aria-hidden={visualFlipProgress > 0.5 && resultVisible}
+                aria-hidden={visualFlipProgress > 0.5}
               >
                 <CardBack label="公司標誌牌背" />
               </div>
               <div
                 className="oh-face oh-face--front"
                 data-horse-front
-                aria-hidden={!resultVisible}
+                aria-hidden={visualFlipProgress <= 0.5}
               >
-                <div className="oh-card-front" role="img" aria-label={cardLabel(frontRank, resultVisible)}>
+                <div className="oh-card-front" role="img" aria-label={cardLabel(frontRank, Boolean(frontRank) && revealComplete)}>
                   <span className="oh-card-corner" aria-hidden="true">{frontRank ? rankLabel(frontRank) : '？'}<br />♠</span>
                   <div className="oh-card-center" aria-hidden="true"><strong>{frontRank ? rankLabel(frontRank) : '？'}</strong><span>♠</span></div>
                   <span className="oh-card-corner oh-card-corner--bottom" aria-hidden="true">{frontRank ? rankLabel(frontRank) : '？'}<br />♠</span>
@@ -558,7 +586,7 @@ export function OnlineHorseDraw({
           </div>
         ) : null}
 
-        {resultVisible && rank !== undefined && targetId ? (
+        {(resultVisible || ownerResultVisible) && rank !== undefined && targetId ? (
           <div className="oh-reveal-result" data-horse-result role="status" aria-live="polite">
             <p className="oh-point" data-horse-announcement>
               抽到 <strong>{rankLabel(rank)}</strong>{rank === 1 ? <small>（1 點）</small> : ' 點'}
@@ -600,25 +628,30 @@ export function OnlineHorseDraw({
         <p className="oh-action-caption" data-horse-action-caption>
           {actionCaption}
         </p>
-        {showRevealAction ? (
+        {showConfirmAction ? (
           <button
             className="button button--mint oh-action"
             type="button"
-            data-horse-action="reveal"
-            data-horse-reveal
-            data-horse-reveal-action
+            data-horse-action="confirm"
+            data-horse-confirm
+            data-horse-confirm-action
             disabled={busy}
-            onClick={() => void reveal()}
+            onClick={() => void confirm()}
           >
-            {busy ? '開牌中…' : '開牌'}
+            {busy ? '確認中…' : '確認'}
           </button>
         ) : null}
-        {phase === 'FLIPPING' && !resultVisible ? (
+        {hasSelection && selectionConfirmed && !revealComplete ? (
           <p className="oh-waiting" role="status" data-horse-reveal-wait>
-            <Clock3 size={16} /> 開牌進行中，所有裝置同步等待牌面翻正…
+            <Clock3 size={16} /> 牌正在移到中央並緩慢轉開，所有裝置同步進行…
           </p>
         ) : null}
-        {resultVisible && showStartAction ? (
+        {revealComplete && !confirmed && !owner ? (
+          <p className="oh-waiting" role="status" data-horse-confirm-wait>
+            <Clock3 size={16} /> 等待 {horseName} 按「確認」，確認後才公布挑戰對手。
+          </p>
+        ) : null}
+        {confirmed && showStartAction ? (
           <button
             className="button button--primary oh-action"
             type="button"
@@ -632,7 +665,7 @@ export function OnlineHorseDraw({
             {busy ? '開始中…' : '開始挑戰賽'}
           </button>
         ) : null}
-        {resultVisible && !showStartAction ? (
+        {confirmed && !showStartAction ? (
           <p className="oh-waiting" role="status" data-horse-start-wait>
             <LockKeyhole size={16} /> 等待主持人按「開始挑戰賽」
           </p>
@@ -642,7 +675,7 @@ export function OnlineHorseDraw({
             <Clock3 size={16} /> 等待 {horseName} 在自己的視窗選牌；其他人無法代抽。
           </p>
         ) : null}
-        {hasSelection && !selectionConfirmed && !resultVisible ? (
+        {hasSelection && !selectionConfirmed ? (
           <p className="oh-waiting" role="status">
             <Clock3 size={16} /> 牌背正在移到中央；請用同一張牌重試，等待伺服器確認…
           </p>

@@ -3,7 +3,7 @@ import { browserSessionPersistence, initializeAuth, onAuthStateChanged, signInWi
 import { getDatabase, onValue, ref } from 'firebase/database';
 import { checkedInCount, GAME_RULES_VERSION, initialEvent, isParticipantId, PARTICIPANTS, type EventSnapshot, type ParticipantId, type Role, type Session } from '../../shared/domain';
 import { normalizeCompetition, type Competition, type CompetitionCommand } from '../../shared/competition';
-import type { OwnHand } from '../../shared/online-game';
+import type { HorseOutcome, OwnHand } from '../../shared/online-game';
 import type { GameClient } from './game-client';
 import { DemoGameClient } from './demo';
 import { acceptsSnapshot } from './event-order';
@@ -52,7 +52,8 @@ class UnconfiguredClient implements GameClient {
   getOwnHand = async (): Promise<OwnHand | null> => null;
   completeHand = this.dealRound;
   drawHorseCard = this.dealRound;
-  revealHorseCard = this.dealRound;
+  confirmHorseChallenge = this.dealRound;
+  getHorseOutcome = async (): Promise<HorseOutcome | null> => null;
   startHorseBattle = this.dealRound;
   serverNow = () => Date.now();
 }
@@ -324,8 +325,10 @@ class FirebaseGameClient implements GameClient {
       current = incoming;
       onSnapshot(incoming);
       clearTimeout(horseRevealTimer);
-      if (incoming?.horseDrawState?.phase === 'FLIPPING' && incoming.horseDrawState.revealAt) {
-        horseRevealTimer = setTimeout(() => recoverHorseReveal(), Math.max(0, incoming.horseDrawState.revealAt - this.serverNow()) + 50);
+      const horseState = incoming?.horseDrawState;
+      if (horseState && (horseState.phase === 'DRAWN' || horseState.phase === 'FLIPPING')) {
+        const nextAt = horseState.phase === 'DRAWN' ? horseState.revealStartedAt : horseState.revealAt;
+        if (nextAt) horseRevealTimer = setTimeout(() => recoverHorseReveal(), Math.max(0, nextAt - this.serverNow()) + 50);
       }
     };
 
@@ -515,11 +518,16 @@ class FirebaseGameClient implements GameClient {
     return this.checkedCompetition(data.competition, competition);
   }
 
-  async revealHorseCard(competition: Competition): Promise<Competition> {
-    const data = await this.request<{ competition: unknown }>('/api/competition/horse-reveal', {
+  async confirmHorseChallenge(competition: Competition): Promise<Competition> {
+    const data = await this.request<{ competition: unknown }>('/api/competition/horse-confirm', {
       drawId: competition.drawId, expectedRound: competition.eventRound,
     });
     return this.checkedCompetition(data.competition, competition);
+  }
+
+  async getHorseOutcome(drawId: string): Promise<HorseOutcome | null> {
+    if (!isCompetitionDrawId(drawId)) throw new Error('分組識別碼格式不正確。');
+    return (await this.request<{ outcome: HorseOutcome | null }>(`/api/competition/horse-outcome?drawId=${encodeURIComponent(drawId)}`)).outcome;
   }
 
   async startHorseBattle(competition: Competition): Promise<Competition> {
