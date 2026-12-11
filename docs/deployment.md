@@ -1,5 +1,7 @@
 # 已部署環境
 
+> 本文件是依日期記錄的部署歷史，其中舊日期段落的規則描述（如單場黑馬挑戰）已被後續版本取代；現行遊戲規則以 [競賽操作說明](competition-v2.2.md) 為準（黑馬贏了強制繼續往上挑戰，2026-12-11）。
+
 本專案使用 GitHub Pages、Firebase Spark 與 Cloudflare Workers Free。
 
 | 項目 | 網址／設定 |

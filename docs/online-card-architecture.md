@@ -2,7 +2,7 @@
 
 最新使用者需求取代 v2.2 的「實體牌輸入」：主持人發一副 52 張牌、依 A1→B1→A2→B2 順序各發兩張；玩家在自己裝置看自己的兩張，指定點數牌及花色牌，按完成。雙方完成才公開四張並自動計分。主持人、旁觀者與對手在公開前只能看牌背；牌背使用提供的公司 Logo。維持原計分／21 分門檻、初賽／同分／黑馬／獎項規則及免費架構。
 
-最新追加的同分全員比牌、前三名頒獎設計與黑馬失敗插入下一名規則，見 [後續規格](group-tiebreak-architecture.md)；該文件取代原先的同分配對與黑馬失敗第九名規則。
+同分全員比牌與前三名頒獎設計見 [後續規格](group-tiebreak-architecture.md)；黑馬規則已於 2026-12-11 更新為贏了強制繼續往上挑戰，見本文件末節，取代先前「贏插入該名次、失敗插入下一名即結算」的單場規則（第一場就失敗插入下一名仍保留）。
 
 ## 所有權與既有資料
 
@@ -105,13 +105,13 @@ live 使用上述 API 與既有公開 RTDB 監聽，維持 UID/generation 及版
 
 新增純函式 drawHorseCard(state,participantId,cardIndex,requestId,now,randomBytes?)，以及 POST /api/competition/horse-card（participant token only、participantId 必須是 horseId；body drawId/expectedRound/cardIndex/requestId）。取固定私有八張牌的指定位置，內部呼叫原 horse-draw reducer。首次之後同一抽牌重試冪等，不允許換位置或重抽，即使後續對決已開始也不能重抽。host competitionCommand 的 horse-draw 改為拒絕。
 
-GameClient 新增 drawHorseCard(competition,cardIndex,requestId):Promise<Competition>。Root 負責 OnlineHorseDraw.tsx；OnlineMatch 提供 CardBack/CardFace 共用 Logo 牌背。黑馬本人八張牌可點選，其他角色只能等待；公布後顯示選到 A～8、指定名次與姓名，接著主持人為黑馬對決發牌。
+GameClient 新增 drawHorseCard(competition,cardIndex,requestId):Promise<Competition>。Root 負責 OnlineHorseDraw.tsx；OnlineMatch 提供 CardBack/CardFace 共用 Logo 牌背。黑馬本人八張牌可點選，其他角色只能等待。（公布時機已由下節取代：抽牌後自動移至中央緩慢翻開，黑馬按「確認」後才公布名次與對手、通知被挑戰者，主持人才開始挑戰；贏了強制繼續往上打，見末節。）
 
 ## 2026-12-10 追加：玩法確認、黑馬分段揭曉、分頁 session
 
 ### 開賽前玩法確認
 
-分菜提交時 Worker 一併寫入 `rulesVersion = GAME_RULES_VERSION`（`shared/domain.ts`，目前 `2026-12-10-v1`）並清空 `rulesRead`。分組揭曉後，未確認的參賽者看到不可關閉的 `GameRulesModal`（`src/components/GameRulesModal.tsx` + `src/game-rules.css`）；確認走 `POST /api/event/rules`（participant token only，body `expectedRound`/`rulesVersion`，版本不符回 400、揭曉前回 409、重複確認冪等），在 `rulesRead/{participantId}` 記錄 `readAt`。主持人畫面顯示 n/9 進度；`/api/competition/start` 在 `rulesVersion` 為目前版本且未全員確認時回 409，沒有主持人 override。無 `rulesVersion` 的舊場次不套用門檻。確認後頁首「遊戲玩法」提供唯讀回看，不寫入任何資料。demo client 同步實作同一門檻。玩法內容改版時必須提高 `GAME_RULES_VERSION`，前端與 Worker 共用同一常數。
+分菜提交時 Worker 一併寫入 `rulesVersion = GAME_RULES_VERSION`（`shared/domain.ts`，目前 `2026-12-11-v2`）並清空 `rulesRead`。分組揭曉後，未確認的參賽者看到不可關閉的 `GameRulesModal`（`src/components/GameRulesModal.tsx` + `src/game-rules.css`）；確認走 `POST /api/event/rules`（participant token only，body `expectedRound`/`rulesVersion`，版本不符回 400、揭曉前回 409、重複確認冪等），在 `rulesRead/{participantId}` 記錄 `readAt`。主持人畫面顯示 n/9 進度；`/api/competition/start` 在 `rulesVersion` 為目前版本且未全員確認時回 409，沒有主持人 override。無 `rulesVersion` 的舊場次不套用門檻。確認後頁首「遊戲玩法」提供唯讀回看，不寫入任何資料。demo client 同步實作同一門檻。玩法內容改版時必須提高 `GAME_RULES_VERSION`，前端與 Worker 共用同一常數。
 
 ### 黑馬分段揭曉（2026-12-11 改為自動翻牌＋黑馬確認）
 
@@ -123,10 +123,16 @@ GameClient 新增 drawHorseCard(competition,cardIndex,requestId):Promise<Competi
 
 ### 對決結束確認列與初賽／同分順序（2026-12-11）
 
-初賽與黑馬挑戰賽完成後不再自動跳開開牌畫面。後端在第四組完成時先維持 `PRELIMINARY`（不再立即翻 `TIEBREAK`），主持人推進的 `start-next` 才切換階段；黑馬戰維持 `HORSE_BATTLE`，`finalize` 為推進動作。確認狀態是後端權威狀態：`match.resultAck`（玩家 → 確認時間）與 `match.resultAdvancedAt` 存在公開投影，`POST /api/competition/match-ack` 僅本場玩家本人可呼叫（身分取自 token）、冪等，`shared/competition.ts` 的 `acknowledgeMatchResult`／`pendingResultMatch` 為單一事實來源，demo 沿用同一純函式。主持人 `start-next`／`finalize` 在 2/2 前回 `RESULT_ACK_REQUIRED`，附 `force: true` 可強制推進（有人離線時使用）；更正已完成結果會清空確認。前端 `OnlineMatch` 在開牌後約 1.8 秒（以伺服器 `completedAt` 計，重新整理不重等）滑入底部確認列而非彈窗，顯示勝者比分、雙方確認狀態與 n/2；只有本人有「知道結果了」按鈕，主持人推進按鈕 2/2 前停用並提供「未確認，仍要推進」，旁觀者唯讀。reduced-motion 取消滑入動畫但保留出現延遲。
+初賽與黑馬挑戰賽完成後不再自動跳開開牌畫面。後端在第四組完成時先維持 `PRELIMINARY`（不再立即翻 `TIEBREAK`），主持人推進的 `start-next` 才切換階段；黑馬戰維持 `HORSE_BATTLE`，`finalize` 為推進動作：黑馬贏且未到第 1 名時 `finalize` 建立下一場挑戰（強制往上打、無自願停止），輸掉或已是第 1 名時才確認最終排名。確認狀態是後端權威狀態：`match.resultAck`（玩家 → 確認時間）與 `match.resultAdvancedAt` 存在公開投影，`POST /api/competition/match-ack` 僅本場玩家本人可呼叫（身分取自 token）、冪等，`shared/competition.ts` 的 `acknowledgeMatchResult`／`pendingResultMatch` 為單一事實來源，demo 沿用同一純函式。主持人 `start-next`／`finalize` 在 2/2 前回 `RESULT_ACK_REQUIRED`，附 `force: true` 可強制推進（有人離線時使用）；更正已完成結果會清空確認。前端 `OnlineMatch` 在開牌後約 1.8 秒（以伺服器 `completedAt` 計，重新整理不重等）滑入底部確認列而非彈窗，顯示勝者比分、雙方確認狀態與 n/2；只有本人有「知道結果了」按鈕，主持人推進按鈕 2/2 前停用並提供「未確認，仍要推進」，旁觀者唯讀。reduced-motion 取消滑入動畫但保留出現延遲。
 
 同分順序：四組初賽全部完成前同分不成立。`rankings()` 僅在四組完成後標記 `tied`／`requiresTiebreak`（未出賽者不再以 0 分形成假同分），`tiedGroups()` 與前端 `groupEntries()` 同樣以四組完成為前提，`CompetitionPanel` 僅在四組完成且無待確認結果時渲染同分加賽畫面，後端 `start-group-tiebreak`／`confirm-ranking` 在此之前一律拒絕。四組完成後才依八人最終分數分組，同分 n 人一群同時比牌，仍同值者繼續比。舊紀錄（無 `resultAck`、已翻 `TIEBREAK` 或已進入後續階段）可正常讀取且不回頭等待確認；停在完成畫面的舊場次可補確認或由主持人強制推進。
 
 ### 回合勝出標示
 
 公開回合的點數勝出者在比分卡與公開牌面（初賽、黑馬戰、同分比牌）以金色外框加「本回合勝出」標籤標示，資料來自既有公開 `pointWinner`，不新增私有資訊；平手不標示，下一回合發牌後清除。
+
+## 2026-12-11 追加：黑馬強制連勝爬升與抽牌卡浮水印
+
+黑馬贏了必須繼續挑戰上一名，直到輸掉或打到第 1 名，不能見好就收。狀態機仍是單一 `HORSE_BATTLE`，進度記錄在公開 `horseChallenge`：`battles[]`（每場名次／對手／matchId／結果）、`drawnRank`、`achievedRank`（暫定名次）、`nextRank`、`climbComplete`；`rank`／`targetId`／`matchId`／`result` 描述目前一場，舊前端與舊紀錄形狀不變。`shared/competition.ts` 的 `horseClimbState()` 為衍生進度的單一事實來源，`applyFinalize`（主持人推進，含 ack 門檻與 `force`）在連勝未結束時建立 `horse:<名次>` 新比賽並寫 `horse-climb` audit，下一位被挑戰者由公開狀態得知並在對決畫面看到指名通知；結束時以 `achievedRank` 插入最終排名（第一場就輸則插入被挑戰者下一名）。`applyHostCommand` 將爬升推進視為換場：丟棄舊公開回合並為新比賽建立獨立 52 張牌堆，demo 與 Worker 共用同一路徑，不新增 API 路由。無 `battles` 的舊單場紀錄以舊規則結算；RTDB 掉 null 後 `normalizeHorseChallenge` 由 `battles` 還原爬升欄位。前端推進按鈕依狀態顯示「開始挑戰第 N 名」或「確認最終排名」，連勝期間顯示暫定名次卡片並註明不是最終排名，沒有停止挑戰入口。
+
+黑馬抽牌卡正面改以公司 Logo 為淡化浮水印（`opacity: 0.13`、置於前景之後），中央與角落點數／花色加白邊與陰影；翻牌過半後背面以 `visibility: hidden` 明確隱藏，避免部分瀏覽器 3D flattening 讓牌背 Logo 透出疊在正面上。翻牌動畫、時間軸與版面尺寸不變。
