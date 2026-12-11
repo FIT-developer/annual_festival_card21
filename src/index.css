@@ -770,7 +770,11 @@ a { color: inherit; }
   .game-header__brand b { font-size: 14px; line-height: 1.5; }
   .game-header__brand small { font-size: 12px; }
   .game-header__brand .brand-mark__seal--small { width: 34px; height: 34px; font-size: 13px; }
-  .account-copy { display: none; }
+  .game-header__account { flex: 0 1 auto; gap: 7px; }
+  .account-avatar { flex: 0 0 auto; }
+  .account-copy { min-width: 0; }
+  .account-copy b { max-width: 104px; overflow: hidden; font-size: 14px; line-height: 1.25; text-overflow: ellipsis; white-space: nowrap; }
+  .account-copy small { display: none; }
   .game-header__status { gap: 5px; }
   .connection-pill, .round-pill { padding: 7px 8px; font-size: 12px; }
   .game-main { width: calc(100% - 18px); padding-top: 20px; }

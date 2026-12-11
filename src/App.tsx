@@ -373,9 +373,9 @@ function GameShell({ client, event, session, actionBusy, appError, onDraw, onSta
             <span>遊戲玩法</span>
           </button>
         </div>
-        <div className="game-header__account">
-          <span className="account-avatar">{session.displayName.slice(0, 1)}</span>
-          <span className="account-copy"><b>{session.displayName}</b><small>{session.role === 'host' ? '主持人' : '參賽者'}</small></span>
+        <div className="game-header__account" data-current-user={session.displayName} title={`目前使用者：${session.displayName}`}>
+          <span className="account-avatar" aria-hidden="true">{session.displayName.slice(0, 1)}</span>
+          <span className="account-copy"><b data-current-user-name>{session.displayName}</b><small>{session.role === 'host' ? '主持人' : '參賽者'}</small></span>
           <button aria-label="登出" className="icon-button icon-button--header" disabled={actionBusy} onClick={onLogout} type="button"><LogOut size={18} /></button>
         </div>
       </header>

@@ -1676,6 +1676,22 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  .focus-status-bar__me {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 112px;
+    margin-left: auto;
+    overflow: hidden;
+    border-radius: 999px;
+    padding: 3px 8px;
+    background: #f4e4ce;
+    color: var(--orange-dark, #9a4a12);
+    font-size: 12px;
+    font-weight: 900;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .focus-status-bar__me + .focus-status-bar__deck { margin-left: 0; }
   .focus-status-bar__deck {
     flex: 0 0 auto;
     margin-left: auto;

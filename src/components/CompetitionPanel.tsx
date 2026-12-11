@@ -260,6 +260,7 @@ export function CompetitionPanel({
         <FocusStatusBar
           competition={competition}
           match={showMatch ? match : null}
+          session={session}
           onOpenRules={onOpenRules}
         />
       ) : null}
@@ -380,12 +381,21 @@ export function CompetitionPanel({
 function FocusStatusBar({
   competition,
   match,
+  session,
   onOpenRules,
 }: {
   competition: Competition;
   match: Match | null;
+  session: Session;
   onOpenRules?: () => void;
 }) {
+  const selfInMatch = Boolean(
+    session.participantId && match?.players.includes(session.participantId),
+  );
+  const selfLabel =
+    session.role === 'host' && session.displayName !== '主持人'
+      ? `${session.displayName}（主持人）`
+      : session.displayName;
   const onlineRound = competition.onlineRound ?? null;
   let title: string;
   let detail: string;
@@ -401,7 +411,10 @@ function FocusStatusBar({
           : `${match.groupId ? groupName(match.groupId) : ''}初賽`;
     title = `${title}・第 ${roundNumber} 回合`;
     detail = match.players
-      .map((id, index) => `${displayPlayer(competition, id).name} ${match.totals[index]}`)
+      .map(
+        (id, index) =>
+          `${displayPlayer(competition, id).name}${id === session.participantId ? '（我）' : ''} ${match.totals[index]}`,
+      )
       .join('：');
     remaining =
       onlineRound?.deckRemaining ?? Math.max(0, 52 - new Set(match.usedCards ?? []).size);
@@ -423,6 +436,15 @@ function FocusStatusBar({
       <span className="focus-status-bar__detail" data-focus-status-detail>
         {detail}
       </span>
+      {!selfInMatch ? (
+        <span
+          className="focus-status-bar__me"
+          data-focus-current-user={session.displayName}
+          title={`目前使用者：${selfLabel}`}
+        >
+          {selfLabel}
+        </span>
+      ) : null}
       {remaining !== null ? (
         <span className="focus-status-bar__deck" data-focus-deck-remaining={remaining}>
           剩 {remaining} 張

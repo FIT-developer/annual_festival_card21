@@ -48,6 +48,11 @@ test.describe('mobile focus mode', () => {
       await expect(bar).toContainText('黑熊組初賽・第 1 回合');
       await expect(bar).toContainText('Jacky 0：Brian 0');
       await expect(bar).toContainText('剩 52 張');
+      // Current user is identifiable on phones: full name in the header
+      // (not just the avatar initial) and in the focus status bar.
+      await expect(host.locator('[data-focus-current-user]')).toHaveText('主持人');
+      await expect(host.locator('.game-header__account [data-current-user-name]')).toBeVisible();
+      await expect(host.locator('.game-header__account [data-current-user-name]')).toHaveText('主持人');
       await expect(host.locator('[data-open-game-rules-focus]')).toBeVisible();
       await expectInViewport(host, '[data-focus-status-bar]');
       await expectInViewport(host, '[data-deal-round]');
@@ -63,6 +68,11 @@ test.describe('mobile focus mode', () => {
       await host.locator('[data-deal-round]').click();
       await waitForDealFinished(player);
       await expect(player.locator('[data-focus-status-bar]')).toContainText('剩 48 張');
+      // The participant sees their own full name marked in the status bar
+      // detail and in the header account area.
+      await expect(player.locator('[data-focus-status-detail]')).toContainText('Jacky（我）');
+      await expect(player.locator('.game-header__account [data-current-user-name]')).toBeVisible();
+      await expect(player.locator('.game-header__account [data-current-user-name]')).toHaveText('Jacky');
       await expectInViewport(player, '[data-point-card="0"]');
       await expectInViewport(player, '[data-point-card="1"]');
       await expectInViewport(player, '[data-complete-hand]');
