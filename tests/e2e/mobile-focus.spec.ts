@@ -170,12 +170,10 @@ test.describe('mobile focus mode', () => {
         await expect(player.locator('[data-group-point]')).toHaveCount(2, { timeout: 15_000 });
         await player.locator('[data-group-point="0"]').click();
         await expect(player.locator('[data-group-complete]')).toBeEnabled();
-        // Arm the two-step confirm: this is the state that squeezed the
-        // hint into a vertical sliver beside an overflowing button.
-        await player.locator('[data-group-complete]').click();
-        await expect(player.locator('[data-group-complete-armed]')).toBeVisible();
+        // Single-click submit: the cannot-change hint is always visible
+        // above the button (it used to squeeze into a vertical sliver).
         const hint = player.locator('.group-tiebreak-complete-row > span');
-        await expect(hint).toContainText('再按一次才會送出');
+        await expect(hint).toContainText('送出後不能改');
         await expectNoHorizontalOverflow(player);
         const { innerBox: buttonBox, outerBox: cardBox } = await expectBoxInside(
           player,
@@ -184,9 +182,9 @@ test.describe('mobile focus mode', () => {
         );
         const hintBox = await hint.boundingBox();
         expect(hintBox).not.toBeNull();
-        // Hint is a full-width line under the button, not a side sliver.
+        // Hint is a full-width line above the button, not a side sliver.
         expect(hintBox!.width).toBeGreaterThan(cardBox.width * 0.7);
-        expect(hintBox!.y).toBeGreaterThanOrEqual(buttonBox.y + buttonBox.height - 1);
+        expect(hintBox!.y + hintBox!.height).toBeLessThanOrEqual(buttonBox.y + 1);
         expect(hintBox!.height).toBeLessThan(70);
         if (width <= 390) {
           // Single column: every player card fits the viewport width.
@@ -205,7 +203,7 @@ test.describe('mobile focus mode', () => {
   }
 
   for (const width of [320, 390]) {
-    test(`${width}px: preliminary armed complete control stays inside its container`, async ({
+    test(`${width}px: preliminary complete control and hint stay inside its container`, async ({
       browser,
     }) => {
       const { context, host, player } = await openSelectingPages(
@@ -218,17 +216,16 @@ test.describe('mobile focus mode', () => {
         await waitForDealFinished(player);
         await player.locator('[data-point-card="0"]').click();
         await expect(player.locator('[data-complete-hand]')).toBeEnabled();
-        await player.locator('[data-complete-hand]').click();
-        await expect(player.locator('[data-complete-armed]')).toBeVisible();
-        await expect(player.locator('.oc-note')).toContainText('再按一次才會送出');
+        await expect(player.locator('.oc-note', { hasText: '送出後不能改' })).toContainText('送出後不能改');
         await expectNoHorizontalOverflow(player);
         const viewport = player.viewportSize()!;
         const buttonBox = await player.locator('[data-complete-hand]').boundingBox();
-        const noteBox = await player.locator('.oc-note').boundingBox();
+        const noteBox = await player.locator('.oc-note', { hasText: '送出後不能改' }).boundingBox();
         expect(buttonBox!.x).toBeGreaterThanOrEqual(-1);
         expect(buttonBox!.x + buttonBox!.width).toBeLessThanOrEqual(viewport.width + 1);
         expect(noteBox!.width).toBeGreaterThan(viewport.width * 0.6);
         expect(noteBox!.height).toBeLessThan(70);
+        expect(noteBox!.y + noteBox!.height).toBeLessThanOrEqual(buttonBox!.y + 1);
       } finally {
         await context.close();
       }

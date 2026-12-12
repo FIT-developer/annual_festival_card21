@@ -30,7 +30,6 @@ import type { OwnHand } from '../../shared/online-game';
 import type { GameClient } from '../services/game-client';
 import { MascotSprite } from './TableScene';
 import { usePrefersReducedMotion } from './animation';
-import { useTwoStepConfirm } from './two-step-confirm';
 import '../online-cards.css';
 
 export interface OnlineMatchProps {
@@ -1026,11 +1025,6 @@ function OwnerHand({
     (selectedPointIndex !== 0 && selectedPointIndex !== 1) ||
     actionBusy ||
     busy;
-  // Irreversible submission guard: first press arms, second press submits;
-  // changing the chosen point card (reset key) disarms again.
-  const twoStep = useTwoStepConfirm(
-    `${ownHand.roundId}:${selectedPointIndex ?? 'none'}:${submitted}`,
-  );
   return (
     <div className="oc-owner-hand" data-owner-hand data-player-index={ownPlayerIndex}>
       <div className="oc-owner-hand__header">
@@ -1128,29 +1122,18 @@ function OwnerHand({
         </p>
       ) : (
         <>
+          <p className="oc-note" role="status">送出後不能改，請確認點數牌選擇。</p>
           <button
             className="oc-button oc-button--primary oc-complete"
             data-complete-hand
             data-confirm-hand
-            data-complete-armed={twoStep.armed || undefined}
             disabled={completeDisabled}
-            onClick={() => {
-              if (twoStep.press()) onComplete();
-            }}
+            onClick={onComplete}
             type="button"
           >
             <Send size={17} />{' '}
-            {actionBusy
-              ? '送出中…'
-              : twoStep.armed
-                ? '確定送出？送出後不能改'
-                : '完成選擇（送出後不能改）'}
+            {actionBusy ? '送出中…' : '完成選擇'}
           </button>
-          {twoStep.armed ? (
-            <p className="oc-note" role="status">
-              再按一次才會送出；改選點數牌會取消確認。
-            </p>
-          ) : null}
         </>
       )}
     </div>

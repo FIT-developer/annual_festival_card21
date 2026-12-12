@@ -311,15 +311,11 @@ export async function confirmCompleteHand(page: Page) {
   const button = page.locator('[data-complete-hand]');
   await expect(button).toBeEnabled();
   await button.click();
-  await expect(button).toHaveAttribute('data-complete-armed', 'true');
-  await button.click();
 }
 
 export async function confirmGroupComplete(page: Page) {
   const button = page.locator('[data-group-complete]');
   await expect(button).toBeEnabled();
-  await button.click();
-  await expect(button).toHaveAttribute('data-group-complete-armed', 'true');
   await button.click();
 }
 

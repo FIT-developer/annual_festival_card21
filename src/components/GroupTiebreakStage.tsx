@@ -35,7 +35,6 @@ import type { GameClient } from '../services/game-client';
 import { CardBack, CardFace } from './OnlineMatch';
 import { usePrefersReducedMotion } from './animation';
 import { bucketRankLabels, groupRankRangeLabel, rankOffsetForScore } from './tiebreak-ranks';
-import { useTwoStepConfirm } from './two-step-confirm';
 import '../group-tiebreak.css';
 
 /** Keep the render helpers named after the shared contract for readability. */
@@ -642,33 +641,23 @@ function LiveRound({
       !actionBusy,
   );
   const otherReadyCount = players.filter((id) => playerIsReady(round, id)).length;
-  // Irreversible submission guard: first press arms, second press submits;
-  // changing the chosen point card (reset key) disarms again.
-  const twoStep = useTwoStepConfirm(`${round.id}:${choice ?? 'none'}:${ready}`);
   const completeControl = isOwner ? (
     <div className="group-tiebreak-complete-row">
+      {!ready && !bothVisible ? <span>等待兩張牌公開後即可選牌。</span> : null}
+      {!ready && bothVisible && choice === null ? <span>請先點選點數牌，送出後不能改。</span> : null}
+      {!ready && bothVisible && choice !== null ? (
+        <span>送出後不能改，請確認點數牌選擇。</span>
+      ) : null}
       <button
         className="button button--primary"
         data-group-complete
-        data-group-complete-armed={twoStep.armed || undefined}
         disabled={!canComplete}
-        onClick={() => {
-          if (twoStep.press()) onComplete();
-        }}
+        onClick={onComplete}
         type="button"
       >
         <Check size={15} />{' '}
-        {ready
-          ? '已完成選牌'
-          : actionBusy
-            ? '送出中…'
-            : twoStep.armed
-              ? '確定送出？送出後不能改'
-              : '完成我的選牌（送出後不能改）'}
+        {ready ? '已完成選牌' : actionBusy ? '送出中…' : '完成我的選牌'}
       </button>
-      {!ready && !bothVisible ? <span>等待兩張牌公開後即可選牌。</span> : null}
-      {!ready && bothVisible && choice === null ? <span>請先點選點數牌。</span> : null}
-      {!ready && twoStep.armed ? <span>再按一次才會送出；改選點數牌會取消確認。</span> : null}
     </div>
   ) : null;
   return (

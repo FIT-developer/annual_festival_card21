@@ -1508,10 +1508,9 @@
 }
 
 .oc-correct-row { display: flex; justify-content: flex-end; margin-top: 10px; }
-.oc-complete[data-complete-armed] { background: #b3261e; border-color: #8c1d18; }
 
 /* Two-step complete control: button never exceeds its container and the
-   armed hint stays a full-width line under it. */
+   hint stays a full-width line above it. */
 .oc-complete {
   width: 100%;
   max-width: 100%;

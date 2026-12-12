@@ -1033,7 +1033,6 @@
 
 /* Revealed public cards lead the action area and clear the sticky bar. */
 .group-tiebreak-reveal-first { scroll-margin-top: calc(64px + env(safe-area-inset-top, 0px)); }
-.group-tiebreak-complete-row [data-group-complete-armed] { background: #b3261e; border-color: #8c1d18; }
 
 /* Always-visible tiebreak rule reminder inside the active group, so it
    survives mobile focus mode hiding the stage heading. */
@@ -1052,7 +1051,7 @@
 
 /* Complete control lives inside a narrow player card: always stack the
    button above its hint at full card width. A side-by-side row overflowed
-   the card and squeezed the armed hint into a vertical sliver whenever
+   the card and squeezed the hint into a vertical sliver whenever
    the live grid used multiple columns (tablet / narrow desktop). */
 .group-tiebreak-complete-row {
   flex-direction: column;

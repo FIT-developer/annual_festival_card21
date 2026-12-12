@@ -20,7 +20,7 @@ import {
 import { podiumFixture, seededPreliminaryFixture } from './group-tiebreak-fixtures';
 
 test.describe('P0 UI/UX audit fixes', () => {
-  test('non-first tiebreak group shows global ranks, two-step complete, reveal first', async ({
+  test('non-first tiebreak group shows global ranks, single-click complete, reveal first', async ({
     browser,
   }) => {
     test.setTimeout(110_000);
@@ -55,21 +55,19 @@ test.describe('P0 UI/UX audit fixes', () => {
       await expect(host.locator('[data-group-deal]')).toBeEnabled();
       await host.locator('[data-group-deal]').click();
 
-      // Two-step guard: first press arms only, changing the card disarms.
+      // Single-click submit with an always-visible cannot-change hint.
       const first = pages.get(players[0])!;
       await expect(first.locator('[data-group-point="0"]')).toBeEnabled({ timeout: 15_000 });
       await first.locator('[data-group-point="0"]').click();
       const completeButton = first.locator('[data-group-complete]');
-      await expect(completeButton).toContainText('送出後不能改');
-      await completeButton.click();
-      await expect(completeButton).toContainText('確定送出？送出後不能改');
+      await expect(completeButton).toContainText('完成我的選牌');
+      await expect(first.locator('.group-tiebreak-complete-row > span')).toContainText(
+        '送出後不能改',
+      );
+      await confirmGroupComplete(first);
       await expect
         .poll(async () => Object.keys((await readCompetition(host, drawId)).onlineRound?.ready ?? {}).length)
-        .toBe(0);
-      await first.locator('[data-group-point="1"]').click();
-      await expect(completeButton).not.toHaveAttribute('data-group-complete-armed');
-      await first.locator('[data-group-point="0"]').click();
-      await confirmGroupComplete(first);
+        .toBe(1);
       for (const id of players.slice(1)) {
         const page = pages.get(id)!;
         await expect(page.locator('[data-group-point="0"]')).toBeEnabled({ timeout: 15_000 });
@@ -94,7 +92,7 @@ test.describe('P0 UI/UX audit fixes', () => {
     }
   });
 
-  test('online complete is two-step and host correction clears acknowledgements', async ({
+  test('online complete is single-click and host correction clears acknowledgements', async ({
     browser,
   }) => {
     test.setTimeout(110_000);
@@ -129,13 +127,8 @@ test.describe('P0 UI/UX audit fixes', () => {
 
       await jacky.locator('[data-point-card="0"]').click();
       const completeButton = jacky.locator('[data-complete-hand]');
-      await expect(completeButton).toContainText('完成選擇（送出後不能改）');
-      await completeButton.click();
-      await expect(completeButton).toContainText('確定送出？送出後不能改');
-      await expect(jacky.locator('.oc-success')).toHaveCount(0);
-      await jacky.locator('[data-point-card="1"]').click();
-      await expect(completeButton).not.toHaveAttribute('data-complete-armed');
-      await jacky.locator('[data-point-card="0"]').click();
+      await expect(completeButton).toContainText('完成選擇');
+      await expect(jacky.locator('.oc-note', { hasText: '送出後不能改' })).toContainText('送出後不能改');
       await confirmCompleteHand(jacky);
       await expect(jacky.locator('.oc-success')).toBeVisible();
       await chooseAndComplete(brian, 0);
