@@ -1049,3 +1049,47 @@
   line-height: 1.45;
   text-align: center;
 }
+
+/* Complete control lives inside a narrow player card: always stack the
+   button above its hint at full card width. A side-by-side row overflowed
+   the card and squeezed the armed hint into a vertical sliver whenever
+   the live grid used multiple columns (tablet / narrow desktop). */
+.group-tiebreak-complete-row {
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+.group-tiebreak-complete-row .button {
+  flex: none;
+  width: 100%;
+  max-width: 100%;
+  margin-top: 0;
+  white-space: normal;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.group-tiebreak-complete-row > span {
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+}
+
+/* Phones: single-column live grid. The owner's card leads at full width;
+   other players collapse to a compact name + ready-state row instead of
+   a half-visible card cut off at the screen edge. */
+@media (max-width: 768px) {
+  .group-tiebreak-live-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .group-tiebreak-player:not(.is-owner) {
+    padding: 8px 10px;
+  }
+  .group-tiebreak-player:not(.is-owner) .group-tiebreak-player__heading {
+    margin-bottom: 0;
+  }
+  .group-tiebreak-player:not(.is-owner) .group-tiebreak-private-cards--observer {
+    display: none;
+  }
+}
